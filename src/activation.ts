@@ -36,15 +36,25 @@ async function waitForCache<T>(pending: Promise<T>, signal: AbortSignal): Promis
   }
 }
 
-async function readPackage(response: Response, size: number, signal: AbortSignal) {
-  if (response.status !== 200 || !response.body) return null;
-  const reader = response.body.getReader();
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  const stop = () => { void reader.cancel().catch(() => {}); };
+// A rejected response must not get to delay or replace the job's outcome.
+function discard(body: ReadableStream | ReadableStreamDefaultReader) {
+  void body.cancel().catch(() => {});
+}
+
+function packageBody(response: Response | null | undefined) {
+  if (response?.status === 200 && response.body) return response.body;
+  if (response?.body) discard(response.body);
+  return response?.ok ? "integrity" as const : "unavailable" as const;
+}
+
+async function readPackage(body: ReadableStream<Uint8Array>, size: number, signal: AbortSignal) {
+  const reader = body.getReader();
+  const stop = () => discard(reader);
   signal.addEventListener("abort", stop);
   try {
     signal.throwIfAborted();
+    const bytes = new Uint8Array(size);
+    let offset = 0;
     while (true) {
       const { value, done } = await reader.read();
       signal.throwIfAborted();
@@ -55,7 +65,7 @@ async function readPackage(response: Response, size: number, signal: AbortSignal
     }
   } finally {
     signal.removeEventListener("abort", stop);
-    if (!signal.aborted) await reader.cancel();
+    stop();
   }
 }
 
@@ -121,9 +131,10 @@ async function load(
   const response = source === "cache"
     ? await waitForCache(cache.match(path), signal)
     : await releaseFile(assetBase, filename, signal);
-  if (!response?.ok) return "unavailable" as const;
+  const body = packageBody(response);
+  if (typeof body === "string") return body;
   const bytes = await readPackage(
-    response,
+    body,
     entry.artifacts.reduce((size, file) => size + file.bytes, 0),
     signal,
   );

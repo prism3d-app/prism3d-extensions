@@ -35,6 +35,7 @@ beforeEach(() => {
   replace(globalThis, "localStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
   });
   cached.clear();
   release.clear();
@@ -229,6 +230,32 @@ test("missing, interrupted or overlong delivery cannot replace a complete offlin
   }
   expect((await activate(pin, slicing, "cache")).status).toBe("verified");
 });
+
+for (const status of [404, 206, 200]) {
+  test(`reject HTTP ${status} with excess bytes without waiting for stream cleanup, then recover`, async () => {
+    const { manifest, selection, bytes } = synthetic();
+    const approved = { ...host, grant: selection, qualified: selection, limits };
+    const run = isolatedSlicer(publicKey, signed([manifest]), approved);
+    const work = { ...job(), progress() {} };
+    let cancellations = 0;
+    replace(globalThis, "fetch", async () => {
+      if (cancellations === 2) return new Response(bytes);
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array(bytes.length + 1)); },
+        cancel() {
+          if (++cancellations === 1) return new Promise<void>(() => {});
+          return Promise.reject(new Error("Cleanup failed"));
+        },
+      }), { status });
+    });
+    for (const attempt of [1, 2]) {
+      expect(await run(selection, "release", work)).toEqual(blocked(status === 404 ? "unavailable" : "integrity"));
+      expect(cancellations).toBe(attempt);
+      expect(await run(selection, "cache", work)).toEqual(blocked("unavailable"));
+    }
+    expect((await run(selection, "release", work)).status).toBe("complete");
+  });
+}
 
 test("a revocation observed during delivery wins over the in-flight approval", async () => {
   const revoked = [{ id: pin.id, version: pin.version }];
@@ -491,6 +518,72 @@ test("a newly observed catalog fences a queued success before the watchdog fires
   expect(await pending).toEqual(blocked("stale"));
   expect(await run(selection, "cache", work)).toEqual(blocked("stale"));
 });
+
+for (const change of ["expired", "cleared"] as const) {
+  test(`${change} approval fences a queued completion before polling`, async () => {
+    const { manifest, selection, bytes } = synthetic();
+    release.set(path(selection.sha256), bytes);
+    const approved = { ...host, grant: selection, qualified: selection, limits };
+    const run = isolatedSlicer(publicKey, signed([manifest], { expiresAt: 2000 }), approved);
+    replace(Date, "now", () => 1000);
+    const box = mailbox();
+    const work = { ...job(), progress() {} };
+    const pending = run(selection, "release", work);
+    const { worker, id, input } = await box.started;
+    if (change === "expired") replace(Date, "now", () => 2000);
+    else localStorage.removeItem(`prism3d.extensions.pin:${selection.id}:${selection.version}`);
+    worker.answer({ id, status: "complete", output: input });
+    await box.stopped;
+    expect(await pending).toEqual(blocked(change === "expired" ? "expired" : "stale"));
+  });
+}
+
+test("denied selection reports failed withdrawal storage; host retires the grant until refresh succeeds", async () => {
+  const { manifest, selection, bytes } = synthetic();
+  release.set(path(selection.sha256), bytes);
+  const lifetime = new AbortController();
+  const approved = { ...host, lifetime: lifetime.signal, grant: selection, qualified: selection, limits };
+  const old = isolatedSlicer(publicKey, signed([manifest]), approved);
+  const work = { ...job(), progress() {} };
+  expect((await old(selection, "release", work)).status).toBe("complete");
+  const box = mailbox();
+  const pending = old(selection, "cache", work);
+  await box.started;
+  const { id, version } = selection;
+  const update = signed([], { sequence: 2, revoked: [{ id, version }] });
+  const denied = isolatedSlicer(publicKey, update, { ...approved, grant: null });
+  const set = localStorage.setItem;
+  replace(localStorage, "setItem", () => { throw new DOMException("Full", "QuotaExceededError"); });
+  expect(await refreshCatalog(publicKey, update, host.lifetime)).toBe("unavailable");
+  expect(await denied(selection, "cache", work)).toEqual(blocked("unavailable"));
+  lifetime.abort();
+  await box.stopped;
+  expect(await pending).toEqual({ status: "access-lost" });
+  replace(localStorage, "setItem", set);
+  expect(await old(selection, "cache", work)).toEqual({ status: "access-lost" });
+  expect(await refreshCatalog(publicKey, update, host.lifetime)).toBeNull();
+  const fresh = isolatedSlicer(publicKey, update, { ...approved, lifetime: host.lifetime });
+  expect(await fresh(selection, "cache", work)).toEqual(blocked("revoked"));
+});
+
+for (const stop of ["access", "cancel"] as const) {
+  test(`${stop} during a denied selection's refresh takes precedence over the pin refusal`, async () => {
+    const { manifest, selection } = synthetic();
+    const denied = isolatedSlicer(publicKey, signed([manifest]), { ...host, grant: selection, qualified: null, limits });
+    const queued = Promise.withResolvers<void>();
+    replace(navigator, "locks", {
+      request: (_key: string, { signal }: { signal: AbortSignal }) => {
+        queued.resolve();
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      },
+    });
+    const controller = new AbortController();
+    const pending = denied(selection, "release", { ...job(), progress() {}, [stop]: controller.signal });
+    await queued.promise;
+    controller.abort();
+    expect(await pending).toEqual({ status: stop === "access" ? "access-lost" : "cancelled" });
+  });
+}
 
 test("refresh applies only signed withdrawals, without a grant, job or package request", async () => {
   const { id, version } = pin;

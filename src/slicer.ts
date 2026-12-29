@@ -139,11 +139,9 @@ export function isolatedSlicer(publicKey: string, catalog: SignedCatalog, host: 
     if (job.status !== "ready") return job;
     const signal = AbortSignal.any([job.access, job.cancel]);
     const pin = eligibility(selection, grant, qualified);
-    if (typeof pin === "string") {
-      await refreshCatalog(publicKey, signed, signal);
-      return { status: "blocked", reason: pin };
-    }
-    const result = await verify(pin, policy, source, signal);
+    const result = typeof pin === "string"
+      ? { status: "blocked", reason: (await refreshCatalog(publicKey, signed, signal)) ?? pin } as const
+      : await verify(pin, policy, source, signal);
     if (job.access.aborted) return { status: "access-lost" };
     if (job.cancel.aborted) return { status: "cancelled" };
     if (result.status === "blocked") return result;

@@ -16,9 +16,13 @@ separate entry point only in the trusted host:
 ```ts
 import { isolatedSlicer, refreshCatalog } from "@prism3d/extensions/slicer";
 
-// On each registry update, even without a grant or active job:
+// On each registry update, even without a grant or active job.
+// Pause new starts while refreshing. Do not use a job's cancel signal.
 const failure = await refreshCatalog(publicKey, signedCatalog, refreshSignal);
-if (failure !== null) throw new Error(failure);
+if (failure !== null) {
+  abortAffectedGrants(); // host aborts their lifetime controllers, including in other tabs
+  throw new Error(failure); // keep starts paused until a successful refresh
+}
 
 // At explicit slice time, not when listing or enabling an engine:
 const run = isolatedSlicer(publicKey, signedCatalog, {
@@ -98,12 +102,41 @@ withdrawals. `refreshCatalog` authenticates and records registry changes
 without loading a package. On refresh failure, withhold execution and
 abort affected grants. Construct a fresh runner with current approvals.
 
+Even a denied selection attempts to record withdrawals without reading a
+package. A refresh failure takes precedence over `permission` or
+`unqualified`; losing access or cancelling during either verification path
+returns `access-lost` or `cancelled`. This is not a replacement for an
+independent refresh: an already stopped or invalid job can return before
+the registry check. A failed storage write need not leave a durable signal
+for other tabs. The host must propagate the loss of access itself.
+
+Cache-only execution requires locally available host and worker scripts
+as well as the installed package and current signed catalog. The execution
+deadline does not cover delivery; the host must bound that wait separately.
+Rejected response bodies are cancelled best-effort. A stalled or failed
+stream cleanup does not delay or replace the refusal.
+
 Every terminal path disposes of the worker. Only `complete` carries an
 `output` ArrayBuffer. Validate format, invocation currency and recipe
 before use. `blocked` includes a reason such as `unqualified`, `permission`,
 `stale` or `revoked`. Discard the job on `access-lost`, `cancelled`,
 `timeout`, `refused`, `invalid`, `limit`, `trap` or `failed`. Preserve
 the editable plate. Never switch engines, upload or retry automatically.
+
+## Independent review: synthetic use only
+
+The [runtime review](https://github.com/prism3d-app/prism3d-extensions/issues/7)
+supports keeping this narrow fixture contract separate from `serial-v1`.
+The [packaged SDK smoke test](https://github.com/prism3d-app/prism3d-extensions/issues/7#issuecomment-8201623050)
+used a temporary host channel, not application wiring. The browser checks
+exercise offline reload with local host assets, expiry, withdrawal from
+another tab and recovery on an approved sibling. They do not establish
+offline delivery policy or qualify a build.
+
+Before application use, verify the actual profile chains, grant and
+qualification independently. Test the host bridge with real input encoding,
+the tighter applicable write limits, and access and recipe checks through
+final output verification. Worker completion alone does not authorize use.
 
 See the [fixture producer](__tests__/slice-fixture.ts), [worker checks](__tests__/slice.test.ts),
 [activation tests](__tests__/store.test.ts) and [Chromium consumer](browser/host.browser.ts).
