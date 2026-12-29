@@ -13,12 +13,15 @@ From this directory with Bun (tested with 1.4.4):
 bun install --frozen-lockfile
 bun run typecheck
 bun test
+bunx playwright install chromium
+bun run test:browser
 ```
 
-Tests use in-memory browser storage and delivery doubles, an ephemeral
-test-only catalog signer, real Wasm and Bun workers. They need no release
-keys or external service. The source package is private to prevent accidental
-npm publication.
+The unit tests use storage and delivery doubles and real Wasm and Bun workers.
+The Chromium consumer test builds the public entry point with Vite and runs
+the resulting worker with real browser storage and a synthetic signed package.
+No release keys or workshop services are needed. The npm `private` flag
+prevents accidental publication of this public source package.
 
 ## Use it in a browser host
 

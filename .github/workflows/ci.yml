@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - run: >-
           semgrep scan --config .rules/typescript --config .rules/javascript --config p/github-actions
-          --metrics=off --disable-version-check --strict --error src __tests__ tools .github
+          --metrics=off --disable-version-check --strict --error src __tests__ browser tools .github
 
   verify:
     name: CI passed
@@ -60,3 +60,5 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
+      - run: bunx playwright install --with-deps chromium
+      - run: bun run test:browser
