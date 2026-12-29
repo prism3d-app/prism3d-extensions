@@ -28,6 +28,31 @@ export type SliceResult =
   | { status: "blocked"; reason: Failure | "unqualified" }
   | { status: "access-lost" | "cancelled" | "timeout" | "failed" };
 
+function withinBudget(input: Uint8Array, timeoutMs: number, limits: SliceLimits) {
+  return (
+    limitsValid(limits) &&
+    positive(timeoutMs) && timeoutMs <= 5000 &&
+    input instanceof Uint8Array && input.buffer instanceof ArrayBuffer &&
+    input.byteLength > 0 && input.byteLength <= limits.inputBytes
+  );
+}
+
+function snapshot(request: SliceJob, lifetime: AbortSignal | null, limits: SliceLimits) {
+  const { input, timeoutMs, progress, access, cancel } = request;
+  if (!lifetime || lifetime.aborted || access.aborted) return { status: "access-lost" } as const;
+  if (cancel.aborted) return { status: "cancelled" } as const;
+  if (!withinBudget(input, timeoutMs, limits)) return { status: "limit" } as const;
+  if (typeof progress !== "function") return { status: "invalid" } as const;
+  return {
+    status: "ready",
+    timeoutMs,
+    access: AbortSignal.any([lifetime, access]),
+    cancel,
+    progress: progress.bind(request),
+    input: new Uint8Array(input),
+  } as const;
+}
+
 function dispatch(
   request: SliceInvocation,
   job: SliceJob,
@@ -93,6 +118,13 @@ function dispatch(
   });
 }
 
+function eligibility(selection: SlicePin, grant: SlicePin | null, qualified: SlicePin | null) {
+  if (!grant || !exact(grant, selection)) return "permission";
+  if (!exact(qualified, grant)) return "unqualified";
+  const { id, version, sha256 } = grant;
+  return { id, version, sha256 };
+}
+
 /** Opt-in host adapter. Each invocation re-verifies, then owns a disposable worker. */
 export function isolatedSlicer(publicKey: string, catalog: SignedCatalog, host: SliceHost) {
   const { lifetime } = host;
@@ -103,23 +135,16 @@ export function isolatedSlicer(publicKey: string, catalog: SignedCatalog, host: 
   const verify = verifier(publicKey, signed, host, (entry) => grant ? checkPackage(entry, grant) : "permission");
 
   return async function run(selection: SlicePin, source: Source, request: SliceJob): Promise<SliceResult> {
-    const { input, timeoutMs, progress, access: selected, cancel } = request;
-    if (!lifetime || lifetime.aborted || selected.aborted) return { status: "access-lost" };
-    if (cancel.aborted) return { status: "cancelled" };
-    const access = AbortSignal.any([lifetime, selected]);
-    const signal = AbortSignal.any([access, cancel]);
-    const permitted = grant && exact(grant, selection) ? grant : null;
-    if (!permitted || !exact(qualified, permitted)) {
+    const job = snapshot(request, lifetime, limits);
+    if (job.status !== "ready") return job;
+    const signal = AbortSignal.any([job.access, job.cancel]);
+    const pin = eligibility(selection, grant, qualified);
+    if (typeof pin === "string") {
       await refreshCatalog(publicKey, signed, signal);
-      return { status: "blocked", reason: permitted ? "unqualified" : "permission" };
+      return { status: "blocked", reason: pin };
     }
-    if (!limitsValid(limits) || !positive(timeoutMs) || timeoutMs > 5000 ||
-      !(input instanceof Uint8Array) || !(input.buffer instanceof ArrayBuffer) ||
-      !input.byteLength || input.byteLength > limits.inputBytes) return { status: "limit" };
-    const job = { timeoutMs, access, cancel, progress: progress.bind(request), input: new Uint8Array(input) };
-    const { id, version, sha256 } = permitted;
-    const result = await verify({ id, version, sha256 }, policy, source, signal);
-    if (access.aborted) return { status: "access-lost" };
+    const result = await verify(pin, policy, source, signal);
+    if (job.access.aborted) return { status: "access-lost" };
     if (job.cancel.aborted) return { status: "cancelled" };
     if (result.status === "blocked") return result;
     try {

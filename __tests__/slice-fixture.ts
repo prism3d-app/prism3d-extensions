@@ -58,11 +58,22 @@ export const slicePolicy = {
 export const limits = { inputBytes: 8, scratchBytes: 3, outputBytes: 3 };
 
 export function synthetic(distributionId = "test.one", module = wasm()) {
+  // Normalized protocol-1 fields. The two distributions intentionally share
+  // the same release, target and preset names, but not their identities.
+  const distribution = {
+    id: distributionId, repository: `https://example.invalid/${distributionId}`, release: "1", commit: "a".repeat(40),
+  };
+  const preset = (id: string) => ({ id, sha256: hash(`${distributionId}:${id}`) });
+  const profiles = {
+    distributionId, catalogVersion: "1", catalogSha256: hash(`profiles:${distributionId}`),
+    machine: preset("machine"), process: preset("process"), filaments: [preset("filament")],
+  };
+  const target = { printer: "test", nozzleMicrons: 400 };
   const descriptor = {
     distributionId,
     adapterSha256: hash("synthetic adapter"),
-    catalogSha256: hash(`profiles:${distributionId}`),
-    combinationSha256: hash(`synthetic qualified combination:${distributionId}`),
+    catalogSha256: profiles.catalogSha256,
+    combinationSha256: hash(JSON.stringify([distribution, profiles, target, "summary"])),
   };
   const item = bundle(slicePolicy, module, {
     name: "compatibility.json",

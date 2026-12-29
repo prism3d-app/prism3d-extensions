@@ -454,6 +454,25 @@ test("even a signed, granted module cannot import a network operation", async ()
   expect(await run(selection, "release", { ...job(), progress() {} })).toEqual({ status: "refused" });
 });
 
+test("a runner snapshots timeout and preserves a host's progress method", async () => {
+  const { manifest, selection, bytes } = synthetic();
+  release.set(path(selection.sha256), bytes);
+  const run = isolatedSlicer(publicKey, signed([manifest]), { ...host, grant: selection, qualified: selection, limits });
+  class Work {
+    input = new Uint8Array([7]);
+    access = host.lifetime;
+    cancel = new AbortController().signal;
+    updates: number[] = [];
+    reads = 0;
+    get timeoutMs() { return ++this.reads === 1 ? 5000 : 0; }
+    progress(percent: number) { this.updates.push(percent); }
+  }
+  const work = new Work();
+  expect((await run(selection, "release", work)).status).toBe("complete");
+  expect(work.reads).toBe(1);
+  expect(work.updates).toEqual([25]);
+});
+
 test("a newly observed catalog fences a queued success before the watchdog fires", async () => {
   const { manifest, selection, bytes } = synthetic();
   release.set(path(selection.sha256), bytes);
@@ -509,6 +528,24 @@ test("losing access stops waiting for cache storage; late delivery cannot start 
   access.abort();
   expect(await pending).toEqual({ status: "access-lost" });
   cache.reject(new Error("Late storage error"));
+});
+
+test("cancel interrupts a stalled offline response body", async () => {
+  await activate(pin, slicing, "release");
+  const reading = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  replace(globalThis, "caches", { open: async () => ({
+    match: () => Promise.resolve(new Response(new ReadableStream({
+      pull() { reading.resolve(); },
+      cancel() { stopped.resolve(); },
+    }, { highWaterMark: 0 }))),
+  }) });
+  const cancel = new AbortController();
+  const pending = activate(pin, slicing, "cache", cancel.signal);
+  await reading.promise;
+  cancel.abort();
+  expect(await pending).toEqual(blocked("cancelled"));
+  await stopped.promise;
 });
 
 test("cancel while queued for the installation lock does not write a pin", async () => {
