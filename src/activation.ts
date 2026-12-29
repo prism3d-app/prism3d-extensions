@@ -41,6 +41,12 @@ function discard(body: ReadableStream | ReadableStreamDefaultReader) {
   void body.cancel().catch(() => {});
 }
 
+function packageBody(response: Response | null | undefined) {
+  if (response?.status === 200 && response.body) return response.body;
+  if (response?.body) discard(response.body);
+  return response?.ok ? "integrity" as const : "unavailable" as const;
+}
+
 async function readPackage(body: ReadableStream<Uint8Array>, size: number, signal: AbortSignal) {
   const reader = body.getReader();
   const stop = () => discard(reader);
@@ -125,12 +131,10 @@ async function load(
   const response = source === "cache"
     ? await waitForCache(cache.match(path), signal)
     : await releaseFile(assetBase, filename, signal);
-  if (!response?.body || response.status !== 200) {
-    if (response?.body) discard(response.body);
-    return response?.ok ? "integrity" as const : "unavailable" as const;
-  }
+  const body = packageBody(response);
+  if (typeof body === "string") return body;
   const bytes = await readPackage(
-    response.body,
+    body,
     entry.artifacts.reduce((size, file) => size + file.bytes, 0),
     signal,
   );
