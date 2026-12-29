@@ -96,31 +96,63 @@ export type CatalogFailure = Refusal | Changed | "catalog" | "unavailable";
 interface Approval {
   readonly entry: ExtensionManifest;
   readonly confirmPin: () => Promise<Changed | null>;
+  readonly current: () => Changed | null;
 }
 
-export async function approval(
+async function withCatalog<T>(
+  publicKey: string,
+  signed: SignedCatalog,
+  signal: AbortSignal,
+  use: (catalog: Catalog, digest: string) => T,
+): Promise<T | CatalogFailure> {
+  const verified = await authenticate(publicKey, signed);
+  if (!verified) return "catalog";
+  const { catalog, digest } = verified;
+  return navigator.locks.request<T | CatalogFailure>(registryKey, { signal }, () => {
+    signal.throwIfAborted();
+    if (!remember(catalog, digest)) return "stale";
+    if (catalog.expiresAt <= Date.now()) return "expired";
+    return use(catalog, digest);
+  });
+}
+
+/** Apply signed withdrawals even when no package is eligible for a job. */
+export async function refreshCatalog(publicKey: string, signed: SignedCatalog, signal: AbortSignal) {
+  try {
+    return await withCatalog(publicKey, signed, signal, () => null);
+  } catch {
+    return signal.aborted ? "cancelled" as const : "unavailable" as const;
+  }
+}
+
+export function approval(
   publicKey: string,
   signed: SignedCatalog,
   pin: ExtensionPin,
   source: "release" | "cache",
+  signal: AbortSignal,
 ): Promise<Approval | CatalogFailure> {
-  const verified = await authenticate(publicKey, signed);
-  if (!verified) return "catalog";
-  const { catalog, digest } = verified;
-  return navigator.locks.request<Approval | CatalogFailure>(registryKey, () => {
-    if (!remember(catalog, digest)) return "stale";
-    if (catalog.expiresAt <= Date.now()) return "expired";
+  return withCatalog<Approval | CatalogFailure>(publicKey, signed, signal, (catalog, digest) => {
     const entry = select(catalog, pin);
     if (typeof entry === "string") return entry;
     if (source === "cache" && localStorage.getItem(versionKey(pin)) === null) return "unavailable";
     // A newer tab can withdraw the build while the bytes are in flight. Only pin a complete install.
-    function confirmPin(): Changed | null {
+    function changed(): Changed | null {
       if (localStorage.getItem(registryKey) !== `${catalog.sequence}:${digest}`) return "stale";
       if (localStorage.getItem(versionKey(pin)) === "revoked") return "revoked";
       if (catalog.expiresAt <= Date.now()) return "expired";
+      return null;
+    }
+    function confirmPin(): Changed | null {
+      signal.throwIfAborted();
+      if (source === "cache") return current();
+      const failure = changed();
+      if (failure) return failure;
       localStorage.setItem(versionKey(pin), pin.sha256);
       return null;
     }
-    return { entry, confirmPin: () => navigator.locks.request(registryKey, confirmPin) };
+    // Read-only after install: a running job must never restore a cleared pin.
+    const current = () => changed() ?? (localStorage.getItem(versionKey(pin)) === pin.sha256 ? null : "stale");
+    return { entry, confirmPin: () => navigator.locks.request(registryKey, { signal }, confirmPin), current };
   });
 }

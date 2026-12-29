@@ -11,6 +11,9 @@ before changing the manifest contract, worker capabilities or trust policy.
 The [target slicing flow](https://github.com/prism3d-app/prism3d-architecture/blob/main/docs/diagrams/activation.md)
 does not describe what `serial-v1` can execute today.
 
+The separate [slice-v1 host adapter](SLICE.md) is an opt-in contract for
+review with synthetic Wasm. It neither qualifies nor enables an engine.
+
 ## Check the package
 
 From this directory with Bun (tested with 1.4.4):
@@ -24,8 +27,8 @@ bun run test:browser
 ```
 
 The unit tests use storage and delivery doubles and real Wasm and Bun workers.
-The Chromium consumer test builds the public entry point with Vite and runs
-the resulting worker with real browser storage and a synthetic signed package.
+The Chromium consumer tests build both public entry points with Vite and run
+the resulting workers with real browser storage and synthetic signed packages.
 No release keys or workshop services are needed. The npm `private` flag
 prevents accidental publication of this public source package.
 
@@ -35,7 +38,7 @@ Link this checkout as `@prism3d/extensions` in your workspace. Use a
 TypeScript-aware bundler that builds `new Worker(new URL(..., import.meta.url), …)`
 as a separate module worker, including for linked dependencies. Serve the
 host and worker in a secure context with Web Crypto Ed25519, Web Locks,
-local storage, Cache Storage, `AbortSignal.any` and WebAssembly.
+local storage, Cache Storage, `AbortSignal.any`, `Promise.withResolvers` and WebAssembly.
 
 ```ts
 import {

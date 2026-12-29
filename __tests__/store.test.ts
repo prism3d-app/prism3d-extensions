@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { bundledExtensions, type ExtensionJob } from "@prism3d/extensions";
+import { isolatedSlicer, refreshCatalog } from "@prism3d/extensions/slicer";
 import { bundle, palette, pinFor, registry, slicing } from "./fixtures";
 import { programs, serial } from "./modules";
+import { limits, slicePolicy, synthetic, wasm } from "./slice-fixture";
 
 const engine = bundle();
 const other = bundle(palette);
@@ -37,7 +39,7 @@ beforeEach(() => {
   cached.clear();
   release.clear();
   for (const item of [engine, other]) release.set(path(item.pin.sha256), item.bytes);
-  replace(navigator, "locks", { request: (_key: string, callback: () => unknown) => callback() });
+  replace(navigator, "locks", { request: (_key: string, _options: LockOptions, callback: () => unknown) => callback() });
   replace(globalThis, "fetch", async (url: URL) => {
     const bytes = release.get(url.href);
     return bytes ? new Response(bytes.slice()) : new Response(null, { status: 404 });
@@ -401,4 +403,166 @@ test("a startup or transfer failure releases no output", async () => {
   }
   replace(globalThis, "Worker", Broken);
   expect(await run(job())).toEqual({ status: "failed" });
+});
+
+test("slice-v1 checks the complete grant, qualification and signed compatibility before delivery", async () => {
+  const { manifest, selection, bytes } = synthetic();
+  const catalog = signed([manifest]);
+  const approved = { ...host, grant: selection, qualified: selection, limits };
+  const work = { ...job(), progress() {} };
+  const requests: string[] = [];
+  replace(globalThis, "fetch", async (url: URL) => {
+    requests.push(url.href);
+    return new Response(bytes);
+  });
+  const run = isolatedSlicer(publicKey, catalog, approved);
+  const denied = isolatedSlicer(publicKey, catalog, { ...approved, grant: null });
+  const unqualified = isolatedSlicer(publicKey, catalog, { ...approved, qualified: null });
+  expect(await denied(selection, "release", work)).toEqual(blocked("permission"));
+  expect(await unqualified(selection, "release", work)).toEqual(blocked("unqualified"));
+  expect(await run(selection, "release", { ...work, input: new Uint8Array(9) })).toEqual({ status: "limit" });
+  expect(await run(selection, "release", { ...work, timeoutMs: 5001 })).toEqual({ status: "limit" });
+  expect(await run(selection, "release", { ...work, cancel: AbortSignal.abort() })).toEqual({ status: "cancelled" });
+  for (const key of ["distributionId", "adapterSha256", "artifactSha256", "catalogSha256", "combinationSha256"]) {
+    const other = { ...selection, [key]: "b".repeat(64) };
+    expect(await run(other, "release", work)).toEqual(blocked("permission"));
+    const mismatch = isolatedSlicer(publicKey, catalog, { ...approved, qualified: other });
+    expect(await mismatch(selection, "release", work)).toEqual(blocked("unqualified"));
+    const both = isolatedSlicer(publicKey, catalog, { ...approved, grant: other, qualified: other });
+    expect(await both(other, "release", work)).toEqual(blocked("incompatible"));
+  }
+  expect(requests).toEqual([]);
+  const pending = run(selection, "release", work);
+  work.input.fill(0);
+  expect(await pending).toEqual({ status: "complete", output: new Uint8Array([3, 7]).buffer });
+  expect(requests).toEqual([path(selection.sha256)]);
+  expect(await denied(selection, "cache", work)).toEqual(blocked("permission"));
+  expect(await unqualified(selection, "cache", work)).toEqual(blocked("unqualified"));
+  const wrongKey = isolatedSlicer(registry().publicKey, catalog, approved);
+  expect(await wrongKey(selection, "cache", work)).toEqual(blocked("catalog"));
+  const serialStore = bundledExtensions(publicKey, catalog, host);
+  expect(await serialStore.run(selection, slicePolicy, "cache", work)).toEqual({ status: "refused" });
+  cached.set(cacheKey(selection.sha256), bytes.slice(1));
+  expect(await run(selection, "cache", work)).toEqual(blocked("integrity"));
+  expect(requests).toHaveLength(1);
+});
+
+test("even a signed, granted module cannot import a network operation", async () => {
+  const { manifest, selection, bytes } = synthetic("test.unsafe", wasm(undefined, "fetch"));
+  release.set(path(selection.sha256), bytes);
+  const run = isolatedSlicer(publicKey, signed([manifest]), { ...host, grant: selection, qualified: selection, limits });
+  expect(await run(selection, "release", { ...job(), progress() {} })).toEqual({ status: "refused" });
+});
+
+test("a runner snapshots timeout and preserves a host's progress method", async () => {
+  const { manifest, selection, bytes } = synthetic();
+  release.set(path(selection.sha256), bytes);
+  const run = isolatedSlicer(publicKey, signed([manifest]), { ...host, grant: selection, qualified: selection, limits });
+  class Work {
+    input = new Uint8Array([7]);
+    access = host.lifetime;
+    cancel = new AbortController().signal;
+    updates: number[] = [];
+    reads = 0;
+    get timeoutMs() { return ++this.reads === 1 ? 5000 : 0; }
+    progress(percent: number) { this.updates.push(percent); }
+  }
+  const work = new Work();
+  expect((await run(selection, "release", work)).status).toBe("complete");
+  expect(work.reads).toBe(1);
+  expect(work.updates).toEqual([25]);
+});
+
+test("a newly observed catalog fences a queued success before the watchdog fires", async () => {
+  const { manifest, selection, bytes } = synthetic();
+  release.set(path(selection.sha256), bytes);
+  const approved = { ...host, grant: selection, qualified: selection, limits };
+  const { id, version } = selection;
+  const revoked = signed([], { sequence: 2, revoked: [{ id, version }] });
+  const run = isolatedSlicer(publicKey, signed([manifest]), approved);
+  const next = isolatedSlicer(publicKey, revoked, { ...approved, qualified: null });
+  const box = mailbox();
+  const work = { ...job(), progress() {} };
+  const pending = run(selection, "release", work);
+  const active = await box.started;
+  expect(await next(selection, "cache", work)).toEqual(blocked("unqualified"));
+  active.worker.answer({ id: active.id, status: "complete", output: active.input });
+  await box.stopped;
+  expect(await pending).toEqual(blocked("stale"));
+  expect(await run(selection, "cache", work)).toEqual(blocked("stale"));
+});
+
+test("refresh applies only signed withdrawals, without a grant, job or package request", async () => {
+  const { id, version } = pin;
+  const revoked = signed([], { sequence: 2, revoked: [{ id, version }] });
+  expect(await refreshCatalog(registry().publicKey, revoked, host.lifetime)).toBe("catalog");
+  expect((await activate(pin, slicing, "release")).status).toBe("verified");
+  expect(await refreshCatalog(publicKey, revoked, host.lifetime)).toBeNull();
+  expect(await activate(pin, slicing, "cache")).toEqual(blocked("stale"));
+});
+
+test("a cache read never reinstalls a pin cleared during delivery", async () => {
+  await activate(pin, slicing, "release");
+  const key = `prism3d.extensions.pin:${pin.id}:${pin.version}`;
+  const get = localStorage.getItem;
+  let cleared = false;
+  replace(localStorage, "getItem", (name: string) => cleared && name === key ? null : get(name));
+  replace(globalThis, "caches", { open: async () => ({
+    match: async () => {
+      cleared = true;
+      return new Response(engine.bytes);
+    },
+  }) });
+  expect(await activate(pin, slicing, "cache")).toEqual(blocked("stale"));
+});
+
+test("losing access stops waiting for cache storage; late delivery cannot start the job", async () => {
+  const { manifest, selection } = synthetic();
+  const run = isolatedSlicer(publicKey, signed([manifest]), { ...host, grant: selection, qualified: selection, limits });
+  const opened = Promise.withResolvers<void>();
+  const cache = Promise.withResolvers<Cache>();
+  replace(globalThis, "caches", { open: () => { opened.resolve(); return cache.promise; } });
+  const access = new AbortController();
+  const pending = run(selection, "release", { ...job(), access: access.signal, progress() {} });
+  await opened.promise;
+  access.abort();
+  expect(await pending).toEqual({ status: "access-lost" });
+  cache.reject(new Error("Late storage error"));
+});
+
+test("cancel interrupts a stalled offline response body", async () => {
+  await activate(pin, slicing, "release");
+  const reading = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  replace(globalThis, "caches", { open: async () => ({
+    match: () => Promise.resolve(new Response(new ReadableStream({
+      pull() { reading.resolve(); },
+      cancel() { stopped.resolve(); },
+    }, { highWaterMark: 0 }))),
+  }) });
+  const cancel = new AbortController();
+  const pending = activate(pin, slicing, "cache", cancel.signal);
+  await reading.promise;
+  cancel.abort();
+  expect(await pending).toEqual(blocked("cancelled"));
+  await stopped.promise;
+});
+
+test("cancel while queued for the installation lock does not write a pin", async () => {
+  const queued = Promise.withResolvers<AbortSignal>();
+  let requests = 0;
+  replace(navigator, "locks", {
+    request: (_key: string, { signal }: { signal: AbortSignal }, callback: () => unknown) => {
+      if (++requests === 1) return callback();
+      queued.resolve(signal);
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    },
+  });
+  const cancel = new AbortController();
+  const pending = activate(pin, slicing, "release", cancel.signal);
+  const signal = await queued.promise;
+  cancel.abort();
+  expect(signal.aborted).toBe(true);
+  expect(await pending).toEqual(blocked("cancelled"));
+  expect(localStorage.getItem(`prism3d.extensions.pin:${pin.id}:${pin.version}`)).toBeNull();
 });
