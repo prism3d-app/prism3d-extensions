@@ -95,7 +95,7 @@ type Changed = "stale" | "expired" | "revoked";
 export type CatalogFailure = Refusal | Changed | "catalog" | "unavailable";
 interface Approval {
   readonly entry: ExtensionManifest;
-  readonly confirm: () => Promise<Changed | null>;
+  readonly confirmPin: () => Promise<Changed | null>;
 }
 
 export async function approval(
@@ -114,13 +114,13 @@ export async function approval(
     if (typeof entry === "string") return entry;
     if (source === "cache" && localStorage.getItem(versionKey(pin)) === null) return "unavailable";
     // A newer tab can withdraw the build while the bytes are in flight. Only pin a complete install.
-    function confirm(): Changed | null {
+    function confirmPin(): Changed | null {
       if (localStorage.getItem(registryKey) !== `${catalog.sequence}:${digest}`) return "stale";
       if (localStorage.getItem(versionKey(pin)) === "revoked") return "revoked";
       if (catalog.expiresAt <= Date.now()) return "expired";
       localStorage.setItem(versionKey(pin), pin.sha256);
       return null;
     }
-    return { entry, confirm: () => navigator.locks.request(registryKey, confirm) };
+    return { entry, confirmPin: () => navigator.locks.request(registryKey, confirmPin) };
   });
 }

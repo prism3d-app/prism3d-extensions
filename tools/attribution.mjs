@@ -5,6 +5,12 @@ import { pathToFileURL } from "node:url";
 const credit = /^(?:co-authored-by:|assisted-by:|generated-by:|apply suggestion from |(?:generated|written|created|assisted|powered|summary) (?:by|with) )/i;
 const agent = /\b(?:chatgpt|copilot|codex|coderabbit|claude code|devin ai|gemini|cursor|delta cloud runner|ai agent|openai)\b|\[bot\]|@(?:anthropic|cursor|openai)\.com|runner@delta\.dev/i;
 
+function isSignature(line) {
+  const text = line.replace(/^(?:[-*] |#+ )?(?:🤖 *)?/, "");
+  if (credit.test(text)) return agent.test(text);
+  return /^(?:—|–|--) (?:Claude|Codex|ChatGPT|GitHub Copilot|Delta|Gemini|Cursor|AI)$/i.test(text);
+}
+
 export function creditsAgent(message) {
   let fence;
   for (const raw of message.split("\n")) {
@@ -14,10 +20,8 @@ export function creditsAgent(message) {
       if (marker?.startsWith(fence) && marker === line) fence = undefined;
     } else if (marker) {
       fence = marker;
-    } else {
-      const text = line.replace(/^(?:[-*] |#+ )?(?:🤖 *)?/, "");
-      if (credit.test(text) && agent.test(text)) return true;
-      if (/^(?:—|–|--) (?:Claude|Codex|ChatGPT|GitHub Copilot|Delta|Gemini|Cursor|AI)$/i.test(text)) return true;
+    } else if (isSignature(line)) {
+      return true;
     }
   }
   return false;

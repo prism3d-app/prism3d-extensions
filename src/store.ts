@@ -65,20 +65,21 @@ function blocked(reason: Failure): Activation {
 
 type Source = "release" | "cache";
 
+function localDirectory(base: URL) {
+  return (
+    base.origin === location.origin &&
+    ["http:", "https:"].includes(base.protocol) &&
+    !base.username &&
+    !base.password &&
+    !base.search &&
+    !base.hash &&
+    base.pathname.endsWith("/")
+  );
+}
+
 function releaseFile(assetBase: string, filename: string, signal: AbortSignal) {
-  if (!assetBase.trim()) return null;
   const base = new URL(assetBase, location.origin);
-  if (
-    base.origin !== location.origin ||
-    (base.protocol !== "https:" && base.protocol !== "http:") ||
-    base.username ||
-    base.password ||
-    base.search ||
-    base.hash ||
-    !base.pathname.endsWith("/")
-  ) {
-    return null;
-  }
+  if (!assetBase.trim() || !localDirectory(base)) return null;
   return fetch(new URL(filename, base), {
     mode: "same-origin",
     credentials: "omit",
@@ -118,9 +119,32 @@ function authorize(entry: ExtensionManifest, policy: ExtensionPolicy): Failure |
   return null;
 }
 
+function hasAccess(lifetime: AbortSignal | null, job: ExtensionJob): lifetime is AbortSignal {
+  return lifetime !== null && !lifetime.aborted && !job.access.aborted;
+}
+
 /** Only the trusted release constructs a store. Neither pins nor fetched bytes choose a key or URL. */
 export function bundledExtensions(publicKey: string, catalog: SignedCatalog, { assetBase, lifetime }: ExtensionHost) {
   const signed = { ...catalog };
+  async function deliver(
+    pin: ExtensionPin,
+    policy: ExtensionPolicy,
+    source: Source,
+    signal: AbortSignal,
+  ): Promise<Activation> {
+    const approved = await approval(publicKey, signed, pin, source);
+    if (typeof approved === "string") return blocked(approved);
+    const { entry, confirmPin } = approved;
+    const denied = authorize(entry, policy);
+    if (denied) return blocked(denied);
+    const artifacts = await load(assetBase, pin, entry, source, signal);
+    if (typeof artifacts === "string") return blocked(artifacts);
+    signal.throwIfAborted();
+    const changed = (await confirmPin()) ?? authorize(entry, policy);
+    if (changed) return blocked(changed);
+    return { status: "verified", pin, manifest: entry, ...artifacts };
+  }
+
   async function activate(
     selection: ExtensionPin,
     policy: ExtensionPolicy,
@@ -130,33 +154,24 @@ export function bundledExtensions(publicKey: string, catalog: SignedCatalog, { a
     if (!lifetime || lifetime.aborted) return blocked("cancelled");
     if (source !== "release" && source !== "cache") return blocked("unavailable");
     const signal = cancel ? AbortSignal.any([lifetime, cancel]) : lifetime;
-    const pin = { ...selection };
     try {
       signal.throwIfAborted();
-      const approved = await approval(publicKey, signed, pin, source);
-      if (typeof approved === "string") return blocked(approved);
-      const { entry, confirm } = approved;
-      const denied = authorize(entry, policy);
-      if (denied) return blocked(denied);
-      const artifacts = await load(assetBase, pin, entry, source, signal);
-      if (typeof artifacts === "string") return blocked(artifacts);
-      const changed = (await confirm()) ?? authorize(entry, policy);
-      if (changed) return blocked(changed);
+      const result = await deliver({ ...selection }, policy, source, signal);
       signal.throwIfAborted();
-      return { status: "verified", pin, manifest: entry, ...artifacts };
+      return result;
     } catch {
       return blocked(signal.aborted ? "cancelled" : "unavailable");
     }
   }
 
   async function run(pin: ExtensionPin, policy: ExtensionPolicy, source: Source, request: ExtensionJob) {
-    if (!lifetime || lifetime.aborted || request.access.aborted) return { status: "access-lost" } as const;
+    if (!hasAccess(lifetime, request)) return { status: "access-lost" } as const;
     if (!withinLimits(request)) return { status: "limit" } as const;
     // Snapshot only the selected view before activation can yield. Never detach the model's buffer.
     const job = { ...request, input: new Uint8Array(request.input) };
     const signal = AbortSignal.any([job.access, job.cancel]);
     const result = await activate(pin, policy, source, signal);
-    if (lifetime.aborted || job.access.aborted) return { status: "access-lost" } as const;
+    if (!hasAccess(lifetime, job)) return { status: "access-lost" } as const;
     if (job.cancel.aborted) return { status: "cancelled" } as const;
     if (result.status === "blocked") return result;
     return invoke(result.manifest, result.module, lifetime, job);

@@ -87,7 +87,6 @@ function artifact(value: unknown): value is Artifact {
 function complete(artifacts: readonly Artifact[]) {
   const roles = artifacts.map(({ role }) => role);
   return (
-    artifacts.length <= MAX_ARTIFACTS &&
     new Set(artifacts.map(({ name }) => name)).size === artifacts.length &&
     roles.filter((role) => role === "module").length === 1 &&
     roles.includes("license") &&
@@ -95,6 +94,10 @@ function complete(artifacts: readonly Artifact[]) {
     roles.includes("source") &&
     artifacts.reduce((total, file) => total + file.bytes, 0) <= MAX_PACKAGE_BYTES
   );
+}
+
+function artifactList(value: unknown): value is readonly Artifact[] {
+  return Array.isArray(value) && value.length <= MAX_ARTIFACTS && value.every(artifact) && complete(value);
 }
 
 function permission(value: unknown): value is Permission {
@@ -118,9 +121,7 @@ export function manifest(value: unknown): value is ExtensionManifest {
     range(host) &&
     range(protocol) &&
     requestedPermissions(permissions) &&
-    Array.isArray(artifacts) &&
-    artifacts.every(artifact) &&
-    complete(artifacts)
+    artifactList(artifacts)
   );
 }
 
