@@ -5,6 +5,12 @@ registry-approved WebAssembly package from a release or offline cache and
 can run it in a disposable browser worker. No storefront, installer UI,
 signing service, session management or workshop policy is included.
 
+See [Prism3D architecture](https://github.com/prism3d-app/prism3d-architecture)
+for the host and verifier boundaries. Follow [ecosystem review](https://github.com/prism3d-app/prism3d-architecture/blob/main/CONTRIBUTING.md)
+before changing the manifest contract, worker capabilities or trust policy.
+The [target slicing flow](https://github.com/prism3d-app/prism3d-architecture/blob/main/docs/diagrams/activation.md)
+does not describe what `serial-v1` can execute today.
+
 ## Check the package
 
 From this directory with Bun (tested with 1.4.4):
