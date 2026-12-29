@@ -1,7 +1,8 @@
+import { readdir } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { build, preview, type PreviewServer } from "vite";
-import type { bundledExtensions } from "@prism3d/extensions";
-import type { isolatedSlicer } from "@prism3d/extensions/slicer";
+import type { bundledExtensions, SignedCatalog } from "@prism3d/extensions";
+import type { isolatedSlicer, refreshCatalog, SlicePin } from "@prism3d/extensions/slicer";
 import { bundle, palette, registry } from "../__tests__/fixtures";
 import { serial } from "../__tests__/modules";
 import { code, limits, synthetic, wasm } from "../__tests__/slice-fixture";
@@ -10,6 +11,8 @@ declare global {
   interface Window {
     bundledExtensions: typeof bundledExtensions;
     isolatedSlicer: typeof isolatedSlicer;
+    refreshCatalog: typeof refreshCatalog;
+    started: () => Promise<void>;
   }
 }
 
@@ -124,3 +127,81 @@ test("interrupt an exporting guest, retry offline and withdraw one of two signed
   });
   expect(requests).toEqual([first, second].map(({ selection }) => `/packages/${selection.sha256}.bin`));
 });
+
+interface OfflineJob {
+  publicKey: string;
+  catalog: SignedCatalog;
+  selection: SlicePin;
+  limits: typeof limits;
+  source: "release" | "cache";
+  spin?: boolean;
+}
+
+// Evaluated in a fresh document. Only browser storage survives the offline reload.
+async function runFixture({ publicKey, catalog, selection, limits, source, spin }: OfflineJob) {
+  const run = window.isolatedSlicer(publicKey, catalog, {
+    assetBase: "/packages/", lifetime: new AbortController().signal, grant: selection, qualified: selection, limits,
+  });
+  const result = await run(selection, source, {
+    input: new Uint8Array([spin ? 0 : 7]), timeoutMs: 5000,
+    access: new AbortController().signal, cancel: new AbortController().signal,
+    progress() { if (spin) void window.started(); },
+  });
+  return result.status === "complete" ? Array.from(new Uint8Array(result.output)) : result;
+}
+
+for (const event of ["withdrawal", "expiry"] as const) {
+  test(`offline reload: ${event} stops a silent worker and a current sibling can recover`, async ({ page, context }) => {
+    const { publicKey, signed } = registry();
+    const first = synthetic("test.one", wasm(code.interruptible));
+    const second = synthetic("test.two");
+    const expiresAt = Date.UTC(2030, 0, 1);
+    const catalog = signed([first.manifest, second.manifest], { expiresAt });
+    const { id, version } = first.selection;
+    const refresh = signed([second.manifest], { sequence: 2, revoked: [{ id, version }] });
+    const args = { publicKey, catalog, limits, selection: first.selection };
+    await page.clock.setFixedTime(new Date(expiresAt - 1000));
+    await page.goto(address());
+    for (const { selection, bytes } of [first, second]) {
+      await page.route(`**/packages/${selection.sha256}.bin`, route => route.fulfill({ body: Buffer.from(bytes) }));
+      expect(await page.evaluate(runFixture, { ...args, selection, source: "release" as const })).toEqual([7]);
+    }
+    await page.unrouteAll();
+
+    // Supply only the bundled host and worker assets locally, never a package.
+    const assets = new Map([[address(), "browser/dist/index.html"]]);
+    for (const file of await readdir("browser/dist/assets")) {
+      assets.set(`${address()}assets/${file}`, `browser/dist/assets/${file}`);
+    }
+    const unexpected: string[] = [];
+    await context.route("**/*", route => {
+      const url = route.request().url();
+      const path = assets.get(url);
+      if (path && route.request().method() === "GET") return route.fulfill({ path });
+      unexpected.push(url);
+      return route.abort();
+    });
+    await context.setOffline(true);
+    await page.reload();
+    const other = await context.newPage();
+    await other.goto(address());
+    const started = Promise.withResolvers<void>();
+    await page.exposeFunction("started", () => started.resolve());
+    const cached = { ...args, source: "cache" as const };
+    const pending = page.evaluate(runFixture, { ...cached, spin: true });
+    await started.promise;
+    const update = () => other.evaluate(({ publicKey, refresh }) =>
+      window.refreshCatalog(publicKey, refresh, new AbortController().signal), { publicKey, refresh });
+    if (event === "withdrawal") expect(await update()).toBeNull();
+    else await page.clock.setFixedTime(new Date(expiresAt));
+    const denial = { status: "blocked", reason: event === "withdrawal" ? "stale" : "expired" };
+    expect(await pending).toEqual(denial);
+    expect(await page.evaluate(runFixture, cached)).toEqual(denial);
+    if (event === "expiry") expect(await update()).toBeNull();
+    expect(await page.evaluate(runFixture, { ...cached, catalog: refresh })).toEqual({
+      status: "blocked", reason: "revoked",
+    });
+    expect(await page.evaluate(runFixture, { ...cached, catalog: refresh, selection: second.selection })).toEqual([7]);
+    expect(unexpected).toEqual([]);
+  });
+}
