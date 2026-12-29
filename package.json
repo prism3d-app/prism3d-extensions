@@ -4,7 +4,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/store.ts"
+    ".": "./src/store.ts",
+    "./slicer": "./src/slicer.ts"
   },
   "scripts": {
     "test": "bun test",

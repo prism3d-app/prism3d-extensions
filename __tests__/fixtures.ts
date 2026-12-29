@@ -17,10 +17,14 @@ export const palette: ExtensionPolicy = {
   permissions: ["input", "output"],
 };
 
-export function bundle(policy = slicing, module = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])) {
+export function bundle(
+  policy = slicing,
+  module = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]),
+  data = { name: "description.json", bytes: encoder.encode(JSON.stringify({ kind: policy.kind })) },
+) {
   const files = [
     { role: "module", name: "main.wasm", bytes: module },
-    { role: "data", name: "description.json", bytes: encoder.encode(JSON.stringify({ kind: policy.kind })) },
+    { role: "data", ...data },
     { role: "license", name: "license.txt", bytes: encoder.encode("Test license placeholder") },
     { role: "notices", name: "notices.txt", bytes: encoder.encode("Prism3D test fixture") },
     { role: "source", name: "source.txt", bytes: encoder.encode("(module)") },
