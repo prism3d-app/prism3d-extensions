@@ -11,10 +11,11 @@ grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release || exit 0
 
 # Keep these in step with CI.
 bun=1.4.4
+uv=0.14.0
 debian_snapshot=20261228T000000Z
 
 debian_packages="
-    ca-certificates curl unzip xz-utils fonts-freefont-ttf fonts-ipafont-gothic fonts-liberation
+    ca-certificates curl python3 unzip xz-utils fonts-freefont-ttf fonts-ipafont-gothic fonts-liberation
     fonts-noto-color-emoji fonts-tlwg-loma-otf fonts-unifont fonts-wqy-zenhei libasound2
     libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2
     libfontconfig1 libfreetype6 libgbm1 libglib2.0-0 libnspr4 libnss3 libpango-1.0-0 libx11-6
@@ -58,13 +59,25 @@ install_bun() {
     sudo ln -sf bun /usr/local/bin/bunx
 }
 
-# A change to this script reinstalls on an existing snapshot.
-stamp=/var/lib/agent-tools/$(sha256sum "$0" | cut -d' ' -f1)
+install_repowise() {
+    fetch "https://github.com/astral-sh/uv/releases/download/$uv/uv-x86_64-unknown-linux-gnu.tar.gz" \
+        5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9 "$tmp/uv.tar.gz"
+    tar -xzf "$tmp/uv.tar.gz" -C "$tmp" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+    venv=$HOME/.local/share/prism3d-extensions-repowise
+    "$tmp/uv" venv --quiet --clear --python /usr/bin/python3 "$venv"
+    "$tmp/uv" pip sync --quiet --python "$venv/bin/python" --require-hashes --only-binary :all: "$lock"
+    sudo ln -sf "$venv/bin/repowise" /usr/local/bin/repowise
+}
+
+# A change to this script or the lock reinstalls on an existing snapshot.
+lock=$(dirname "$0")/repowise-requirements.txt
+stamp=/var/lib/agent-tools/$(cat "$0" "$lock" | sha256sum | cut -d' ' -f1)
 if [ ! -e "$stamp" ]; then
     tmp=$(mktemp -d)
     trap 'sudo rm -rf "$tmp"' EXIT
     install_packages
     install_bun
+    install_repowise
     sudo mkdir -p "${stamp%/*}"
     sudo touch "$stamp"
 fi
