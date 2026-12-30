@@ -1,13 +1,6 @@
 import type { Execution } from "./messages";
 import { MEMORY_PAGES, type SliceInvocation } from "./slice-messages";
-
-function name(text: string) {
-  return [text.length, ...new TextEncoder().encode(text)];
-}
-
-function section(id: number, ...body: number[]) {
-  return [id, body.length, ...body];
-}
+import { codeOnly, name, section } from "./wasm";
 
 // Canonical wasm32 prefix, not just Module.imports (which omits signatures
 // and private allocations). One defined function. Only code may follow.
@@ -31,19 +24,6 @@ const header = [
   ...section(7, 1, ...name("slice"), 0, 4),
   10,
 ];
-
-// Called only after Wasm validation checked section framing and LEBs.
-function reviewedInterface(bytes: Uint8Array) {
-  if (!header.every((byte, offset) => bytes[offset] === byte)) return false;
-  let size = 0;
-  let offset = header.length;
-  for (let shift = 0; shift <= 28; shift += 7) {
-    const byte = bytes[offset++]!;
-    size += (byte & 127) * 2 ** shift;
-    if (byte < 128) return offset + size === bytes.length;
-  }
-  return false;
-}
 
 class Limit extends Error {}
 
@@ -106,7 +86,7 @@ export async function executeSlice(request: SliceInvocation, report: (percent: n
   try {
     const bytes = new Uint8Array(await request.module.arrayBuffer());
     const module = await WebAssembly.compile(bytes);
-    if (!reviewedInterface(bytes)) return { status: "refused" };
+    if (!codeOnly(bytes, header)) return { status: "refused" };
     const { host, finish } = glue(request, report);
     const instance = await WebAssembly.instantiate(module, { host });
     const slice = instance.exports["slice"];

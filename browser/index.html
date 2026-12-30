@@ -3,8 +3,10 @@
 <title>Extension host test</title>
 <script type="module">
   import { bundledExtensions } from "@prism3d/extensions";
+  import { isolatedCad } from "@prism3d/extensions/cad";
   import { isolatedSlicer, refreshCatalog } from "@prism3d/extensions/slicer";
   window.bundledExtensions = bundledExtensions;
+  window.isolatedCad = isolatedCad;
   window.isolatedSlicer = isolatedSlicer;
   window.refreshCatalog = refreshCatalog;
 </script>

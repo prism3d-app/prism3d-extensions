@@ -1,6 +1,6 @@
 import { fields } from "./manifest";
 
-// The initial serial adapter uses a single 64 KiB scratch page. Keep replies and requests
+// The serial and synthetic CAD adapters each use one 64 KiB page. Keep replies and requests
 // below half a page, leaving room for private calculations. Larger engines need their own adapter.
 export const MAX_IO_BYTES = 32 * 1024;
 export const MAX_MODULE_BYTES = 1024 * 1024;

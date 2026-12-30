@@ -1,15 +1,19 @@
 import { readdir } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { type BrowserContext, expect, test } from "@playwright/test";
 import { build, preview, type PreviewServer } from "vite";
 import type { bundledExtensions, SignedCatalog } from "@prism3d/extensions";
+import type { CadPin, isolatedCad } from "@prism3d/extensions/cad";
 import type { isolatedSlicer, refreshCatalog, SlicePin } from "@prism3d/extensions/slicer";
 import { bundle, palette, registry } from "../__tests__/fixtures";
+import { cadBundle, cadLimits, cadModule } from "../__tests__/cad-fixture";
 import { serial } from "../__tests__/modules";
 import { code, limits, synthetic, wasm } from "../__tests__/slice-fixture";
 
 declare global {
   interface Window {
     bundledExtensions: typeof bundledExtensions;
+    isolatedCad: typeof isolatedCad;
+    stopCad: AbortController;
     isolatedSlicer: typeof isolatedSlicer;
     refreshCatalog: typeof refreshCatalog;
     started: () => Promise<void>;
@@ -128,6 +132,106 @@ test("interrupt an exporting guest, retry offline and withdraw one of two signed
   expect(requests).toEqual([first, second].map(({ selection }) => `/packages/${selection.sha256}.bin`));
 });
 
+// Supply only the bundled host and worker assets locally, never a package.
+async function offline(context: BrowserContext) {
+  const assets = new Map([[address(), "browser/dist/index.html"]]);
+  for (const file of await readdir("browser/dist/assets")) {
+    assets.set(`${address()}assets/${file}`, `browser/dist/assets/${file}`);
+  }
+  const unexpected: string[] = [];
+  await context.route("**/*", route => {
+    const url = route.request().url();
+    const path = assets.get(url);
+    if (path && route.request().method() === "GET") return route.fulfill({ path });
+    unexpected.push(url);
+    return route.abort();
+  });
+  await context.setOffline(true);
+  return unexpected;
+}
+
+interface CadCase {
+  publicKey: string;
+  catalog: SignedCatalog;
+  selection: CadPin;
+  limits: typeof cadLimits;
+  source: "release" | "cache";
+  spin?: boolean;
+  timeoutMs?: number;
+}
+
+async function shift({ publicKey, catalog, selection, limits, source, spin, timeoutMs = 5000 }: CadCase) {
+  const lifetime = new AbortController();
+  const run = window.isolatedCad(publicKey, catalog, {
+    assetBase: "/packages/", lifetime: lifetime.signal, grant: selection, qualified: selection, limits,
+  });
+  const cancel = new AbortController();
+  window.stopCad = cancel;
+  const point = new Uint8Array([99, spin ? 0 : 5, 6, 7, 99]);
+  const id = crypto.randomUUID(), recipeSha256 = "a".repeat(64);
+  const result = await run(selection, source, {
+    id, recipeSha256, input: point.subarray(1, 4), expectedBytes: 3, timeoutMs,
+    access: new AbortController().signal, cancel: cancel.signal,
+  });
+  if (result.status !== "complete") return result;
+  if (result.id !== id || result.recipeSha256 !== recipeSha256) throw Error("Stale CAD result");
+  return { point: [...point], output: [...new Uint8Array(result.output)] };
+}
+
+test("CAD cache rechecks approval during silent work; no fallback on revocation or rollback", async ({ page, context }) => {
+  const { publicKey, signed } = registry();
+  const item = cadBundle(), other = cadBundle("test.other");
+  const unsafe = cadBundle("test.denied", cadModule(undefined, { operation: "fetch" }));
+  const expiresAt = Date.UTC(2030, 0, 1);
+  const catalog = signed([item.manifest, other.manifest, unsafe.manifest], { expiresAt });
+  const { id, version } = item.selection;
+  const renewal = signed([item.manifest, other.manifest], { sequence: 2 });
+  const refresh = signed([other.manifest], { sequence: 3, revoked: [{ id, version }] });
+  await page.clock.setFixedTime(new Date(expiresAt - 1000));
+  await page.goto(address());
+  const sibling = await context.newPage();
+  await sibling.goto(address());
+  const args: CadCase = { publicKey, catalog, selection: item.selection, limits: cadLimits, source: "cache" };
+  const expected = { point: [99, 5, 6, 7, 99], output: [6, 6, 7] };
+  const requests: string[] = [];
+  for (const { bytes, selection } of [item, other, unsafe]) {
+    await page.route(`**/packages/${selection.sha256}.bin`, (route) => {
+      requests.push(route.request().url());
+      return route.fulfill({ body: Buffer.from(bytes) });
+    });
+    const result = await page.evaluate(shift, { ...args, selection, source: "release" as const });
+    expect(result).toEqual(selection === unsafe.selection ? { status: "refused" } : expected);
+  }
+  await page.unrouteAll();
+  const unexpected = await offline(context);
+  await page.reload();
+  const spin = { ...args, spin: true };
+  expect(await page.evaluate(shift, { ...spin, timeoutMs: 100 })).toEqual({ status: "timeout" });
+  const started = page.waitForEvent("worker");
+  const pending = page.evaluate(shift, spin);
+  await started;
+  await page.evaluate(() => window.stopCad.abort());
+  expect(await pending).toEqual({ status: "cancelled" });
+  expect(await page.evaluate(shift, args)).toEqual(expected);
+  const expiring = page.waitForEvent("worker");
+  const expired = page.evaluate(shift, spin);
+  await expiring;
+  await page.clock.setFixedTime(new Date(expiresAt));
+  expect(await expired).toEqual({ status: "blocked", reason: "expired" });
+  expect(await page.evaluate(shift, { ...args, catalog: renewal })).toEqual(expected);
+  const running = page.waitForEvent("worker");
+  const interrupted = page.evaluate(shift, { ...spin, catalog: renewal });
+  await running;
+  expect(await sibling.evaluate(({ publicKey, refresh }) =>
+    window.refreshCatalog(publicKey, refresh, new AbortController().signal), { publicKey, refresh })).toBeNull();
+  expect(await interrupted).toEqual({ status: "blocked", reason: "stale" });
+  expect(await page.evaluate(shift, args)).toEqual({ status: "blocked", reason: "stale" });
+  expect(await page.evaluate(shift, { ...args, catalog: refresh })).toEqual({ status: "blocked", reason: "revoked" });
+  expect(await page.evaluate(shift, { ...args, catalog: refresh, selection: other.selection })).toEqual(expected);
+  expect(requests).toHaveLength(3);
+  expect(unexpected).toEqual([]);
+});
+
 interface OfflineJob {
   publicKey: string;
   catalog: SignedCatalog;
@@ -168,20 +272,7 @@ for (const event of ["withdrawal", "expiry"] as const) {
     }
     await page.unrouteAll();
 
-    // Supply only the bundled host and worker assets locally, never a package.
-    const assets = new Map([[address(), "browser/dist/index.html"]]);
-    for (const file of await readdir("browser/dist/assets")) {
-      assets.set(`${address()}assets/${file}`, `browser/dist/assets/${file}`);
-    }
-    const unexpected: string[] = [];
-    await context.route("**/*", route => {
-      const url = route.request().url();
-      const path = assets.get(url);
-      if (path && route.request().method() === "GET") return route.fulfill({ path });
-      unexpected.push(url);
-      return route.abort();
-    });
-    await context.setOffline(true);
+    const unexpected = await offline(context);
     await page.reload();
     const other = await context.newPage();
     await other.goto(address());

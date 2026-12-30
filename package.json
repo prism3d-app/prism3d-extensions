@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/store.ts",
+    "./cad": "./src/cad.ts",
     "./slicer": "./src/slicer.ts"
   },
   "scripts": {
