@@ -1,0 +1,145 @@
+import type { Evaluated, Job, Recipe, Reply } from "@prism3d/cad";
+import { bindAdapter, type Adapter } from "@prism3d/cad/adapter";
+import { manifoldAdapter, meshFormat } from "@prism3d/cad/manifold";
+import { type Activation, type Source, verifier } from "../../src/activation";
+import type { SignedCatalog } from "../../src/catalog";
+import { hash } from "../../src/cad-pin";
+import { dispatch } from "../../src/dispatch";
+import { type ExtensionManifest, fields, positive, record } from "../../src/manifest";
+import type { Execution } from "../../src/messages";
+import { descriptor, engine, limits, policy, type Request, type Selection, signature } from "./profile";
+
+type Verified = Extract<Activation, { status: "verified" }>;
+export interface Authority {
+  publicKey: string;
+  catalog: SignedCatalog;
+  grant: Selection;
+  qualified: Selection;
+  lifetime: AbortSignal;
+}
+
+function same(a: Selection, b: Selection) {
+  return a.id === b.id && a.version === b.version && a.sha256 === b.sha256 &&
+    a.adapter === b.adapter && a.target === b.target;
+}
+
+function check(entry: ExtensionManifest, { adapter, target }: Selection) {
+  if (entry.permissions.length !== 2) return "permission";
+  const module = entry.artifacts.find(f => f.role === "module");
+  if (module?.sha256 !== engine || module.bytes !== 303186) return "incompatible";
+  const data = entry.artifacts.filter(f => f.role === "data");
+  const expected = new TextEncoder().encode(descriptor(adapter, target));
+  if (data.length !== 1 || data[0]?.name !== "compatibility.json" ||
+      data[0].bytes !== expected.length || data[0].sha256 !== hash(expected)) return "incompatible";
+  return null;
+}
+
+function supported({ inputs, outputs }: Recipe) {
+  return inputs[0]?.id === "stock" && inputs[1]?.id === "tool" && outputs[0]?.id === "part" &&
+    inputs.every(p => p.space === "design" && p.units === "mm");
+}
+
+function complete(data: Record<string, unknown>): Execution {
+  const output = data["output"];
+  if (!fields(data, ["id", "recipeSha256", "status", "output"]) || data["status"] !== "complete" ||
+      !(output instanceof ArrayBuffer) || output.resizable || !positive(output.byteLength) ||
+      output.byteLength > limits.maxOutputBytes) return { status: "invalid" };
+  return { status: "complete", output };
+}
+
+function matches(data: unknown, job: Job): data is Record<string, unknown> {
+  return record(data) && data["id"] === job.id && data["recipeSha256"] === job.recipeSha256;
+}
+
+function disconnectedReply(data: Record<string, unknown>) {
+  return fields(data, ["id", "recipeSha256", "status", "reason"]) &&
+    data["status"] === "refused" && data["reason"] === "disconnected-result";
+}
+
+function mailbox(job: Job, onStart: () => void) {
+  let started = false;
+  let disconnected = false;
+  function decode(data: unknown): Execution | undefined {
+    if (!matches(data, job)) return { status: "invalid" };
+    if (!started && fields(data, ["id", "recipeSha256", "status"]) && data["status"] === "started") {
+      started = true;
+      onStart();
+      return undefined;
+    }
+    if (!started) return { status: "invalid" };
+    if (disconnectedReply(data)) {
+      disconnected = true;
+      return { status: "refused" };
+    }
+    return complete(data);
+  }
+  return { decode, disconnected: () => disconnected };
+}
+
+async function invoke(job: Job, assets: Verified, access: AbortSignal, onStart: () => void): Promise<Reply> {
+  const { id, recipeSha256, recipe, sources } = job;
+  const input = await sources[0]!.arrayBuffer();
+  const request: Request = { id, recipeSha256, recipe, module: assets.module, input, tool: sources[1]! };
+  const channel = mailbox(job, onStart);
+  const create = () => new Worker("/worker.js", { type: "module" });
+  const outcome = await dispatch(request, { access, cancel: job.signal, timeoutMs: limits.timeoutMs },
+    assets.current, create, channel.decode);
+  if (outcome.status !== "complete") {
+    return { id, recipeSha256, ok: false, reason: channel.disconnected() ? "disconnected-result" : "failed" };
+  }
+  return { id, recipeSha256, ok: true, outputs: [{ ...recipe.outputs[0]!, data: new Blob([outcome.output]) }] };
+}
+
+async function authorize(host: Authority, selected: Selection, source: Source) {
+  const { lifetime, publicKey, catalog } = host;
+  if (!same(host.grant, selected)) return "permission";
+  if (!same(host.qualified, selected)) return "unqualified";
+  const verify = verifier(publicKey, catalog, { lifetime, assetBase: "/packages/" }, entry => check(entry, selected));
+  const assets = await verify(selected, policy, source);
+  return assets.status === "blocked" ? assets.reason : assets;
+}
+
+function partMesh(outputs: readonly Evaluated[]) {
+  const port = outputs.find(output => output.id === "part");
+  if (outputs.length !== 1 || port?.representation !== meshFormat || port.space !== "design" || port.units !== "mm") {
+    throw Error("Expected only the part mesh in design millimetres");
+  }
+  return port;
+}
+
+// This trial wraps only the reviewed SDK operation, never the broader
+// provider description. Keep evaluation cold, even for cached packages.
+export async function evaluate(
+  host: Authority, selected: Selection, source: Source, recipe: Recipe, operands: Blob[],
+  options: { cancel?: boolean; budget?: number; beforeAdoption?: () => Promise<void> } = {},
+) {
+  const { lifetime } = host;
+  const assets = await authorize(host, selected, source);
+  if (typeof assets === "string") return assets;
+  const pins = { engine, adapter: selected.adapter, extension: selected.sha256 };
+  const provider = manifoldAdapter(pins, () => { throw Error("Unexpected direct worker"); });
+  const adapter: Adapter = {
+    description: { pins, operations: [signature] },
+    requirements: r => supported(r) ? provider.requirements(r) : null,
+    open() {
+      const session = new AbortController();
+      const access = AbortSignal.any([session.signal, lifetime]);
+      return {
+        run: job => invoke(job, assets, access, () => { if (options.cancel) client.cancel(); }),
+        dispose: () => session.abort(),
+      };
+    },
+  };
+  const client = bindAdapter(adapter, { ...limits, maxWorkingBytes: options.budget ?? limits.maxWorkingBytes }, lifetime);
+  const json = JSON.stringify(recipe);
+  const result = await client.evaluate(json, operands);
+  if (!result.ok) return result.reason;
+  const port = partMesh(result.outputs);
+  const bytes = new Uint8Array(await port.data.arrayBuffer());
+  await options.beforeAdoption?.();
+  if (lifetime.aborted) return "withdrawn";
+  const changed = assets.current();
+  if (changed) return changed;
+  if (result.provenance.recipeSha256 !== hash(new TextEncoder().encode(json))) throw Error("Stale recipe");
+  return { bytes: Array.from(bytes), sha256: port.sha256, recipeSha256: result.provenance.recipeSha256 };
+}

@@ -46,8 +46,27 @@ jobs:
           semgrep scan --config .rules/typescript --config .rules/javascript --config p/github-actions
           --metrics=off --disable-version-check --strict --error src __tests__ browser tools .github
 
-  verify:
-    name: CI passed
+  manifold:
+    name: Signed CAD package trial
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: shellcheck tools/manifold/check.sh
+      - run: bun run test:manifold
+
+  runtimes:
+    name: Extension runtimes
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -62,3 +81,15 @@ jobs:
       - run: bun test
       - run: bunx playwright install --with-deps chromium
       - run: bun run test:browser
+
+  verify:
+    name: CI passed
+    needs: [runtimes, manifold]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both runtime suites
+        env:
+          RUNTIMES: ${{ needs.runtimes.result }}
+          MANIFOLD: ${{ needs.manifold.result }}
+        run: test "$RUNTIMES" = success && test "$MANIFOLD" = success
