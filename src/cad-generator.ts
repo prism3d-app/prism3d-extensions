@@ -53,7 +53,8 @@ async function declaration(data: Blob, pin: GeneratorPin, discover: Discover) {
 /** Discovery exposes only the exact declaration, never executable assets or a runner. */
 export function cadGenerator(publicKey: string, catalog: SignedCatalog, host: ExtensionHost, discover: Discover) {
   const signed = { ...catalog };
-  const { lifetime, assetBase } = host;
+  const { assetBase } = host;
+  const lifetime = host.lifetime ?? AbortSignal.abort();
   return async function read(selection: GeneratorPin, source: Source, cancel: AbortSignal): Promise<Discovery> {
     const pin = { ...selection };
     if (!validSelection(pin)) return { status: "blocked", reason: "pin" };
@@ -63,7 +64,7 @@ export function cadGenerator(publicKey: string, catalog: SignedCatalog, host: Ex
     try {
       const json = await declaration(result.data.get("declaration.json")!, pin, discover);
       if (json === null) return { status: "blocked", reason: "incompatible" };
-      if (!lifetime || lifetime.aborted || cancel.aborted) return { status: "blocked", reason: "cancelled" };
+      if (lifetime.aborted || cancel.aborted) return { status: "blocked", reason: "cancelled" };
       const reason = result.current();
       return reason ? { status: "blocked", reason } : { status: "verified", pin, json };
     } catch {
