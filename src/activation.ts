@@ -11,7 +11,7 @@ export interface ExtensionHost {
 }
 
 export type Failure = CatalogFailure | "incompatible" | "permission" | "integrity" | "cancelled";
-type Activation =
+export type Activation =
   | { readonly status: "blocked"; readonly reason: Failure }
   | {
       readonly status: "verified";

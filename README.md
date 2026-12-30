@@ -13,6 +13,8 @@ does not describe what `serial-v1` can execute today.
 
 The separate [slice-v1 host adapter](SLICE.md) is an opt-in contract for
 review with synthetic Wasm. It neither qualifies nor enables an engine.
+The [CAD host adapter](CAD.md) runs one bounded synthetic geometry operation
+or reads a signed, data-only generator declaration without executing it.
 
 ## Check the package
 
@@ -27,7 +29,7 @@ bun run test:browser
 ```
 
 The unit tests use storage and delivery doubles and real Wasm and Bun workers.
-The Chromium consumer tests build both public entry points with Vite and run
+The Chromium consumer tests build all three public entry points with Vite and run
 the resulting workers with real browser storage and synthetic signed packages.
 No release keys or workshop services are needed. The npm `private` flag
 prevents accidental publication of this public source package.

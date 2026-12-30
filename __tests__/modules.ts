@@ -15,6 +15,7 @@ export function serial(
   code: readonly number[] = programs.echo,
   options: {
     readonly operation?: string;
+    readonly exportName?: string;
     readonly pages?: number;
     readonly table?: boolean;
     readonly type?: number;
@@ -22,6 +23,7 @@ export function serial(
 ) {
   const memory = Array.from(new TextEncoder().encode("memory"));
   const operation = Array.from(new TextEncoder().encode(options.operation ?? ""));
+  const entry = Array.from(new TextEncoder().encode(options.exportName ?? "run"));
   const host = [4, 104, 111, 115, 116];
   const extra = operation.length ? [...host, operation.length, ...operation, 0, 0] : [];
   const index = extra.length ? 1 : 0;
@@ -40,7 +42,7 @@ export function serial(
     ...section(2, 1 + index, ...host, memory.length, ...memory, 2, 1, pages, pages, ...extra),
     ...section(3, 1, 0),
     ...(options.table ? section(4, 1, 0x70, 0, 1) : []),
-    ...section(7, 1, 3, 114, 117, 110, 0, index),
+    ...section(7, 1, entry.length, ...entry, 0, index),
     ...section(10, 1, body.length, ...body),
   ]);
 }

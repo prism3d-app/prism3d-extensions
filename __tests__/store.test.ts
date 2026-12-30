@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { bundledExtensions, type ExtensionJob } from "@prism3d/extensions";
+import { cadGenerator, isolatedCad } from "@prism3d/extensions/cad";
 import { isolatedSlicer, refreshCatalog } from "@prism3d/extensions/slicer";
+import { cadBundle, cadLimits, cadModule, cadPolicy, command, generatorBundle } from "./cad-fixture";
 import { bundle, palette, pinFor, registry, slicing } from "./fixtures";
 import { programs, serial } from "./modules";
 import { limits, slicePolicy, synthetic, wasm } from "./slice-fixture";
@@ -430,6 +432,177 @@ test("a startup or transfer failure releases no output", async () => {
   }
   replace(globalThis, "Worker", Broken);
   expect(await run(job())).toEqual({ status: "failed" });
+});
+
+function cadJob() {
+  return { ...job(), id: crypto.randomUUID(), recipeSha256: "d".repeat(64), expectedBytes: 2 };
+}
+
+function geometry() {
+  const { manifest, bytes, selection } = cadBundle();
+  release.set(path(selection.sha256), bytes);
+  const catalog = signed([manifest]);
+  const approved = { ...host, grant: selection, qualified: selection, limits: cadLimits };
+  return { selection, approved, catalog, run: isolatedCad(publicKey, catalog, approved) };
+}
+
+test("cad-v1 requires independent exact authorization, qualification and signed metadata before delivery", async () => {
+  const { selection, approved, catalog, run } = geometry();
+  const work = cadJob();
+  const requests: string[] = [];
+  replace(globalThis, "fetch", async (url: URL) => {
+    requests.push(url.href);
+    return new Response(release.get(url.href)!.slice());
+  });
+  for (const change of [
+    { adapterSha256: "a".repeat(64) }, { engineSha256: "b".repeat(64) }, { operationVersion: 2 },
+    { target: "other" }, { operation: "other" }, { input: "other" }, { output: "other" },
+  ]) {
+    const other = { ...selection, ...change };
+    expect(await run(other, "release", work)).toEqual(blocked("permission"));
+    const unqualified = isolatedCad(publicKey, catalog, { ...approved, qualified: other });
+    expect(await unqualified(selection, "release", work)).toEqual(blocked("unqualified"));
+    const mismatch = isolatedCad(publicKey, catalog, { ...approved, grant: other, qualified: other });
+    expect(await mismatch(other, "release", work)).toEqual(blocked("incompatible"));
+  }
+  expect(requests).toEqual([]);
+  const pending = run(selection, "release", work);
+  work.input.fill(0);
+  const complete = {
+    status: "complete", id: work.id, recipeSha256: work.recipeSha256, output: new Uint8Array([4, 7]).buffer,
+  } as const;
+  expect(await pending).toEqual(complete);
+  expect(work.input.buffer.byteLength).toBe(4);
+  const retry = cadJob();
+  expect(await run(selection, "cache", retry)).toEqual({ ...complete, id: retry.id });
+  for (const [key, reason] of [["grant", "permission"], ["qualified", "unqualified"]] as const) {
+    const denied = isolatedCad(publicKey, catalog, { ...approved, [key]: null });
+    expect(await denied(selection, "cache", retry)).toEqual(blocked(reason));
+  }
+  const serialStore = bundledExtensions(publicKey, catalog, host);
+  expect(await serialStore.run(selection, cadPolicy, "cache", work)).toEqual({ status: "refused" });
+  const wrongKey = isolatedCad(registry().publicKey, catalog, approved);
+  expect(await wrongKey(selection, "cache", work)).toEqual(blocked("catalog"));
+  cached.set(cacheKey(selection.sha256), new Uint8Array([0]));
+  expect(await run(selection, "cache", retry)).toEqual(blocked("integrity"));
+  expect(requests).toEqual([path(selection.sha256)]);
+});
+
+test("CAD denies invalid jobs, stale approvals and withdrawn inputs without returning bytes", async () => {
+  const { run, selection, approved } = geometry();
+  const work = cadJob();
+  for (const change of [
+    { input: new Uint8Array(9) }, { input: new Uint8Array(new SharedArrayBuffer(2)) },
+    { expectedBytes: 5 }, { timeoutMs: 5001 }, { expectedBytes: -1 },
+  ]) expect(await run(selection, "release", { ...work, ...change })).toEqual({ status: "limit" });
+  expect(await run(selection, "release", { ...work, id: "bad" })).toEqual({ status: "invalid" });
+  const stop = new AbortController();
+  const pending = run(selection, "release", { ...work, cancel: stop.signal });
+  stop.abort();
+  expect(await pending).toEqual({ status: "cancelled" });
+  expect(await run(selection, "release", { ...work, cancel: stop.signal })).toEqual({ status: "cancelled" });
+  expect(await run(selection, "release", { ...work, access: stop.signal })).toEqual({ status: "access-lost" });
+  const expired = isolatedCad(publicKey, signed([], { sequence: 3, expiresAt: 1 }), approved);
+  expect(await expired(selection, "cache", work)).toEqual(blocked("expired"));
+  expect(cached.size).toBe(0);
+});
+
+const interruptions = {
+  cancel: { status: "cancelled" }, lifetime: { status: "access-lost" }, access: { status: "access-lost" },
+  "late-loss": { status: "access-lost" }, "stale-recipe": { status: "invalid" }, refresh: blocked("stale"),
+} as const;
+
+function signals(event: string, signal: AbortSignal) {
+  return {
+    lifetime: event === "lifetime" ? signal : host.lifetime,
+    access: event === "access" || event === "late-loss" ? signal : host.lifetime,
+    cancel: event === "cancel" ? signal : new AbortController().signal,
+  };
+}
+
+for (const [event, expected] of Object.entries(interruptions)) {
+  test(`CAD ignores queued output after ${event} and terminates the worker`, async () => {
+    const { selection, approved, catalog } = geometry();
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const box = mailbox();
+    const { access, cancel, lifetime } = signals(event, signal);
+    const run = isolatedCad(publicKey, catalog, { ...approved, lifetime });
+    const job = cadJob();
+    const pending = run(selection, "release", { ...job, access, cancel });
+    const { worker, input, id } = await box.started;
+    const complete = { id, recipeSha256: job.recipeSha256, status: "complete", output: input };
+    if (event === "refresh") {
+      const { id, version } = selection;
+      const revoked = signed([], { sequence: 2, revoked: [{ id, version }] });
+      expect(await refreshCatalog(publicKey, revoked, signal)).toBeNull();
+    } else if (event === "stale-recipe") worker.answer({ ...complete, recipeSha256: "e".repeat(64) });
+    else if (event !== "late-loss") controller.abort();
+    worker.answer(complete);
+    if (event === "late-loss") controller.abort();
+    await box.stopped;
+    expect(await pending).toEqual(expected);
+  });
+}
+
+test("signed generator discovery returns only exact data and never starts a worker", async () => {
+  const item = generatorBundle();
+  const { selection, bytes, manifest, json } = item;
+  release.set(path(selection.sha256), bytes);
+  const box = mailbox();
+  const discover = async (text: string) => {
+    expect(text).toBe(json);
+    return { ok: true, declaration: command, declarationSha256: selection.declarationSha256 } as const;
+  };
+  const read = cadGenerator(publicKey, signed([manifest]), host, discover);
+  const signal = new AbortController().signal;
+  const expected = { status: "verified", pin: selection, json } as const;
+  expect(await read(selection, "release", signal)).toEqual(expected);
+  release.clear();
+  expect(await read(selection, "cache", signal)).toEqual(expected);
+  expect(await read({ ...selection, commandVersion: 1 }, "cache", signal)).toEqual(blocked("incompatible"));
+  expect(await read({ ...selection, command: "" }, "cache", signal)).toEqual(blocked("pin"));
+  const stop = new AbortController();
+  const interrupted = cadGenerator(publicKey, signed([manifest]), host, async (text) => {
+    stop.abort();
+    return discover(text);
+  });
+  expect(await interrupted(selection, "cache", stop.signal)).toEqual(blocked("cancelled"));
+  const broken = cadGenerator(publicKey, signed([manifest]), host, async () => { throw Error("Invalid declaration"); });
+  expect(await broken(selection, "cache", signal)).toEqual(blocked("incompatible"));
+  expect(await Promise.race([box.started, Promise.resolve("not started")])).toBe("not started");
+});
+
+for (const kind of ["executor", "invalid", "code", "permissions", "digest"] as const) {
+  test(`generator discovery refuses ${kind} without issuing an execution grant`, async () => {
+    const declaration = kind === "executor" ? { ...command, expansion: "executor" as const } : command;
+    const item = generatorBundle(JSON.stringify(declaration), kind === "code" ? cadModule() : undefined);
+    const manifest = kind === "permissions" ? { ...item.manifest, permissions: ["input"] } : item.manifest;
+    const pin = { ...item.selection, ...pinFor(manifest) };
+    release.set(path(pin.sha256), item.bytes);
+    const read = cadGenerator(publicKey, signed([manifest]), host, async () => ({
+      ok: kind !== "invalid", declaration, declarationSha256: kind === "digest" ? "b".repeat(64) : pin.declarationSha256,
+    }));
+    expect(await read(pin, "release", host.lifetime)).toEqual(blocked(kind === "permissions" ? "permission" : "incompatible"));
+  });
+}
+
+test("CAD worker creation, post and approval read failures do not release bytes", async () => {
+  const { run, selection } = geometry();
+  replace(globalThis, "Worker", undefined);
+  expect(await run(selection, "release", cadJob())).toEqual({ status: "failed" });
+  class Broken extends EventTarget {
+    postMessage() { throw Error("Transfer failed"); }
+    terminate() {}
+  }
+  replace(globalThis, "Worker", Broken);
+  expect(await run(selection, "cache", cadJob())).toEqual({ status: "failed" });
+  const box = mailbox();
+  const pending = run(selection, "cache", cadJob());
+  const { worker } = await box.started;
+  replace(globalThis, "localStorage", undefined);
+  worker.answer({});
+  expect(await pending).toEqual({ status: "failed" });
 });
 
 test("slice-v1 checks the complete grant, qualification and signed compatibility before delivery", async () => {

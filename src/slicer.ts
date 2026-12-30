@@ -1,5 +1,6 @@
 import { type ExtensionHost, type Failure, type Source, verifier } from "./activation";
 import { refreshCatalog, type SignedCatalog } from "./catalog";
+import { dispatch } from "./dispatch";
 import { positive } from "./manifest";
 import type { Execution } from "./messages";
 import { limitsValid, type SliceInvocation, type SliceLimits, sliceReply } from "./slice-messages";
@@ -53,68 +54,19 @@ function snapshot(request: SliceJob, lifetime: AbortSignal | null, limits: Slice
   } as const;
 }
 
-function dispatch(
+function runSlice(
   request: SliceInvocation,
   job: SliceJob,
   current: () => Failure | null,
 ): Promise<SliceResult> {
-  const { access } = job;
-  const deadline = performance.now() + job.timeoutMs;
-  const worker = new Worker(new URL("./slice.worker.ts", import.meta.url), { type: "module" });
-  return new Promise((resolve) => {
-    let last = 0;
-    const lost = () => finish({ status: "access-lost" });
-    const cancel = () => finish({ status: "cancelled" });
-    const failed = () => finish({ status: "failed" });
-    const timeout = () => finish({ status: "timeout" });
-    const timer = setTimeout(timeout, job.timeoutMs);
-    const watch = setInterval(check, 50);
-    function finish(result: SliceResult) {
-      clearTimeout(timer);
-      clearInterval(watch);
-      access.removeEventListener("abort", lost);
-      job.cancel.removeEventListener("abort", cancel);
-      worker.removeEventListener("message", receive);
-      worker.removeEventListener("error", failed);
-      worker.removeEventListener("messageerror", failed);
-      worker.terminate();
-      resolve(result);
-    }
-    // Poll even silent workers. Never rely on the poll or the timer winning
-    // a race against a queued result (including after a suspended tab resumes).
-    function check() {
-      try {
-        if (access.aborted) return lost();
-        if (job.cancel.aborted) return cancel();
-        if (performance.now() >= deadline) return timeout();
-        const reason = current();
-        if (reason) return finish({ status: "blocked", reason });
-        return true;
-      } catch {
-        return failed();
-      }
-    }
-    function receive({ data }: MessageEvent<unknown>) {
-      if (!check()) return;
-      const reply = sliceReply(data, request, last);
-      if (reply.status !== "progress") return finish(reply);
-      last = reply.percent;
-      try {
-        job.progress(last);
-      } catch {
-        failed();
-      }
-    }
-    access.addEventListener("abort", lost);
-    job.cancel.addEventListener("abort", cancel);
-    worker.addEventListener("message", receive);
-    worker.addEventListener("error", failed);
-    worker.addEventListener("messageerror", failed);
-    try {
-      if (check()) worker.postMessage(request, [request.input]);
-    } catch {
-      failed();
-    }
+  let last = 0;
+  const create = () => new Worker(new URL("./slice.worker.ts", import.meta.url), { type: "module" });
+  return dispatch(request, job, current, create, (data) => {
+    const reply = sliceReply(data, request, last);
+    if (reply.status !== "progress") return reply;
+    last = reply.percent;
+    job.progress(last);
+    return undefined;
   });
 }
 
@@ -147,7 +99,7 @@ export function isolatedSlicer(publicKey: string, catalog: SignedCatalog, host: 
     if (result.status === "blocked") return result;
     try {
       const invocation = { id: crypto.randomUUID(), input: job.input.buffer, module: result.module, limits };
-      return await dispatch(invocation, job, result.current);
+      return await runSlice(invocation, job, result.current);
     } catch {
       return { status: "failed" };
     }
