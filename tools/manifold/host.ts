@@ -1,6 +1,6 @@
 import type { Job, Recipe, Reply } from "@prism3d/cad";
 import { bindAdapter, type Adapter } from "@prism3d/cad/adapter";
-import { manifoldAdapter } from "@prism3d/cad/manifold";
+import { manifoldAdapter, meshFormat } from "@prism3d/cad/manifold";
 import { type Activation, type Source, verifier } from "../../src/activation";
 import type { SignedCatalog } from "../../src/catalog";
 import { hash } from "../../src/cad-pin";
@@ -126,7 +126,8 @@ export async function evaluate(
   const json = JSON.stringify(recipe);
   const result = await client.evaluate(json, operands);
   if (!result.ok) return result.reason;
-  const port = result.outputs[0]!;
+  const port = result.outputs.find(output => output.id === "part");
+  if (result.outputs.length !== 1 || port?.representation !== meshFormat) throw Error("Expected only the part mesh");
   const bytes = new Uint8Array(await port.data.arrayBuffer());
   await options.beforeAdoption?.();
   if (lifetime.aborted) return "withdrawn";
