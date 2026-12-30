@@ -35,28 +35,34 @@ type Discovery =
   | { status: "verified"; pin: GeneratorPin; json: string }
   | { status: "blocked"; reason: Failure };
 
+function validSelection(pin: GeneratorPin) {
+  return fields(pin, ["id", "version", "sha256", "command", "commandVersion", "declarationSha256"]) &&
+    cadName(pin.command) && positive(pin.commandVersion) && digest(pin.declarationSha256);
+}
+
+async function declaration(data: Blob, pin: GeneratorPin, discover: Discover) {
+  const bytes = await data.arrayBuffer();
+  const json = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const info = await discover(json);
+  if (!info.ok || info.declarationSha256 !== pin.declarationSha256) return null;
+  const { protocol, command, version, expansion } = info.declaration;
+  if (protocol !== 1 || command !== pin.command || version !== pin.commandVersion || !Array.isArray(expansion)) return null;
+  return json;
+}
+
 /** Discovery exposes only the exact declaration, never executable assets or a runner. */
 export function cadGenerator(publicKey: string, catalog: SignedCatalog, host: ExtensionHost, discover: Discover) {
   const signed = { ...catalog };
   const { lifetime, assetBase } = host;
   return async function read(selection: GeneratorPin, source: Source, cancel: AbortSignal): Promise<Discovery> {
     const pin = { ...selection };
-    if (!fields(pin, ["id", "version", "sha256", "command", "commandVersion", "declarationSha256"]) ||
-        !cadName(pin.command) || !positive(pin.commandVersion) || !digest(pin.declarationSha256)) {
-      return { status: "blocked", reason: "pin" };
-    }
+    if (!validSelection(pin)) return { status: "blocked", reason: "pin" };
     const verify = verifier(publicKey, signed, { lifetime, assetBase }, (entry) => packageCheck(entry, pin));
     const result = await verify(pin, policy, source, cancel);
     if (result.status === "blocked") return result;
     try {
-      const bytes = await result.data.get("declaration.json")!.arrayBuffer();
-      const json = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-      const info = await discover(json);
-      if (!info.ok || info.declarationSha256 !== pin.declarationSha256 ||
-          info.declaration.protocol !== 1 || info.declaration.command !== pin.command ||
-          info.declaration.version !== pin.commandVersion || !Array.isArray(info.declaration.expansion)) {
-        return { status: "blocked", reason: "incompatible" };
-      }
+      const json = await declaration(result.data.get("declaration.json")!, pin, discover);
+      if (json === null) return { status: "blocked", reason: "incompatible" };
       if (!lifetime || lifetime.aborted || cancel.aborted) return { status: "blocked", reason: "cancelled" };
       const reason = result.current();
       return reason ? { status: "blocked", reason } : { status: "verified", pin, json };

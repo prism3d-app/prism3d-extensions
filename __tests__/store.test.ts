@@ -507,18 +507,29 @@ test("CAD denies invalid jobs, stale approvals and withdrawn inputs without retu
   expect(cached.size).toBe(0);
 });
 
-for (const event of ["cancel", "lifetime", "access", "refresh", "stale-recipe", "late-loss"] as const) {
+const interruptions = {
+  cancel: { status: "cancelled" }, lifetime: { status: "access-lost" }, access: { status: "access-lost" },
+  "late-loss": { status: "access-lost" }, "stale-recipe": { status: "invalid" }, refresh: blocked("stale"),
+} as const;
+
+function signals(event: string, signal: AbortSignal) {
+  return {
+    lifetime: event === "lifetime" ? signal : host.lifetime,
+    access: event === "access" || event === "late-loss" ? signal : host.lifetime,
+    cancel: event === "cancel" ? signal : new AbortController().signal,
+  };
+}
+
+for (const [event, expected] of Object.entries(interruptions)) {
   test(`CAD ignores queued output after ${event} and terminates the worker`, async () => {
     const { selection, approved, catalog } = geometry();
     const controller = new AbortController();
     const signal = controller.signal;
     const box = mailbox();
-    const run = isolatedCad(publicKey, catalog, { ...approved, lifetime: event === "lifetime" ? signal : host.lifetime });
+    const { access, cancel, lifetime } = signals(event, signal);
+    const run = isolatedCad(publicKey, catalog, { ...approved, lifetime });
     const job = cadJob();
-    const pending = run(selection, "release", {
-      ...job, access: event === "access" || event === "late-loss" ? signal : job.access,
-      cancel: event === "cancel" ? signal : job.cancel,
-    });
+    const pending = run(selection, "release", { ...job, access, cancel });
     const { worker, input, id } = await box.started;
     const complete = { id, recipeSha256: job.recipeSha256, status: "complete", output: input };
     if (event === "refresh") {
@@ -530,9 +541,7 @@ for (const event of ["cancel", "lifetime", "access", "refresh", "stale-recipe", 
     worker.answer(complete);
     if (event === "late-loss") controller.abort();
     await box.stopped;
-    const refusal = { cancel: "cancelled", lifetime: "access-lost", access: "access-lost",
-      "late-loss": "access-lost", "stale-recipe": "invalid", refresh: "blocked" } as const;
-    expect(await pending).toEqual(event === "refresh" ? blocked("stale") : { status: refusal[event] });
+    expect(await pending).toEqual(expected);
   });
 }
 

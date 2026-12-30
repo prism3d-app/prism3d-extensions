@@ -36,15 +36,19 @@ function bounded(value: number, limit: number, maximum: number) {
   return positive(value) && positive(limit) && value <= limit && limit <= maximum;
 }
 
+function withinBudget(input: Uint8Array, expectedBytes: number, timeoutMs: number, limits: CadHost["limits"]) {
+  return input instanceof Uint8Array && input.buffer instanceof ArrayBuffer &&
+    bounded(input.byteLength, limits.inputBytes, MAX_IO_BYTES) &&
+    bounded(expectedBytes, limits.outputBytes, MAX_IO_BYTES) &&
+    bounded(timeoutMs, limits.timeoutMs, 5000);
+}
+
 function snapshot(request: CadJob, lifetime: AbortSignal | null, limits: CadHost["limits"]) {
   const { access, cancel, input, timeoutMs, expectedBytes, id, recipeSha256 } = request;
   if (!lifetime || lifetime.aborted || access.aborted) return { status: "access-lost" } as const;
   if (cancel.aborted) return { status: "cancelled" } as const;
   if (!identity(id, recipeSha256)) return { status: "invalid" } as const;
-  if (!(input instanceof Uint8Array) || !(input.buffer instanceof ArrayBuffer) ||
-      !bounded(input.byteLength, limits.inputBytes, MAX_IO_BYTES) ||
-      !bounded(expectedBytes, limits.outputBytes, MAX_IO_BYTES) ||
-      !bounded(timeoutMs, limits.timeoutMs, 5000)) return { status: "limit" } as const;
+  if (!withinBudget(input, expectedBytes, timeoutMs, limits)) return { status: "limit" } as const;
   return {
     status: "ready", id, recipeSha256, expectedBytes, timeoutMs, input: new Uint8Array(input).buffer,
     access: AbortSignal.any([lifetime, access]), cancel,
@@ -80,16 +84,19 @@ export function isolatedCad(publicKey: string, catalog: SignedCatalog, host: Cad
   const signed = { ...catalog };
   const verify = verifier(publicKey, signed, host, (entry) => grant ? checkPackage(entry, grant) : "permission");
 
+  async function authorize(selection: CadPin, source: Source, signal: AbortSignal) {
+    const allowed = grant && exact(grant, selection) ? grant : null;
+    if (allowed && exact(qualified, allowed)) return verify(allowed, policy, source, signal);
+    // Record signed withdrawals even if this invocation cannot be granted.
+    const reason = await refreshCatalog(publicKey, signed, signal);
+    return { status: "blocked", reason: reason ?? (allowed ? "unqualified" : "permission") } as const;
+  }
+
   return async function run(selection: CadPin, source: Source, request: CadJob): Promise<CadResult> {
     const job = snapshot(request, lifetime, limits);
     if (job.status !== "ready") return job;
     const signal = AbortSignal.any([job.access, job.cancel]);
-    const allowed = grant && exact(grant, selection) ? grant : null;
-    // Record signed withdrawals even if this invocation cannot be granted.
-    const result = allowed && exact(qualified, allowed)
-      ? await verify(allowed, policy, source, signal)
-      : { status: "blocked", reason: (await refreshCatalog(publicKey, signed, signal)) ??
-          (allowed ? "unqualified" : "permission") } as const;
+    const result = await authorize(selection, source, signal);
     if (job.access.aborted) return { status: "access-lost" };
     if (job.cancel.aborted) return { status: "cancelled" };
     return result.status === "blocked" ? result : execute(job, result);

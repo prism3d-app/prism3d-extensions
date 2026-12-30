@@ -29,12 +29,14 @@ export function cadName(value: unknown) {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value);
 }
 
-export function exact(pin: CadPin | null, selection: CadPin) {
-  return fields(pin, keys) && fields(selection, keys) &&
-    pin.runtime === policy.runtime && identifier(pin.id) && identifier(pin.version) &&
+function validPin(pin: CadPin | null): pin is CadPin {
+  return fields(pin, keys) && pin.runtime === policy.runtime && identifier(pin.id) && identifier(pin.version) &&
     [pin.sha256, pin.adapterSha256, pin.engineSha256].every(digest) &&
-    [pin.operation, pin.input, pin.output, pin.target].every(cadName) && positive(pin.operationVersion) &&
-    keys.every((key) => pin[key] === selection[key]);
+    [pin.operation, pin.input, pin.output, pin.target].every(cadName) && positive(pin.operationVersion);
+}
+
+export function exact(pin: CadPin | null, selection: CadPin) {
+  return validPin(pin) && fields(selection, keys) && keys.every((key) => pin[key] === selection[key]);
 }
 
 export function hash(bytes: Uint8Array) {
