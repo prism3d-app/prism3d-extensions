@@ -47,21 +47,27 @@ function complete(data: Record<string, unknown>): Execution {
   return { status: "complete", output };
 }
 
+function matches(data: unknown, job: Job): data is Record<string, unknown> {
+  return record(data) && data["id"] === job.id && data["recipeSha256"] === job.recipeSha256;
+}
+
+function disconnectedReply(data: Record<string, unknown>) {
+  return fields(data, ["id", "recipeSha256", "status", "reason"]) &&
+    data["status"] === "refused" && data["reason"] === "disconnected-result";
+}
+
 function mailbox(job: Job, onStart: () => void) {
   let started = false;
   let disconnected = false;
   function decode(data: unknown): Execution | undefined {
-    if (!record(data) || data["id"] !== job.id || data["recipeSha256"] !== job.recipeSha256) {
-      return { status: "invalid" };
-    }
+    if (!matches(data, job)) return { status: "invalid" };
     if (!started && fields(data, ["id", "recipeSha256", "status"]) && data["status"] === "started") {
       started = true;
       onStart();
       return undefined;
     }
     if (!started) return { status: "invalid" };
-    if (fields(data, ["id", "recipeSha256", "status", "reason"]) &&
-        data["status"] === "refused" && data["reason"] === "disconnected-result") {
+    if (disconnectedReply(data)) {
       disconnected = true;
       return { status: "refused" };
     }
@@ -84,18 +90,24 @@ async function invoke(job: Job, assets: Verified, access: AbortSignal, onStart: 
   return { id, recipeSha256, ok: true, outputs: [{ ...recipe.outputs[0]!, data: new Blob([outcome.output]) }] };
 }
 
+async function authorize(host: Authority, selected: Selection, source: Source) {
+  const { lifetime, publicKey, catalog } = host;
+  if (!same(host.grant, selected)) return "permission";
+  if (!same(host.qualified, selected)) return "unqualified";
+  const verify = verifier(publicKey, catalog, { lifetime, assetBase: "/packages/" }, entry => check(entry, selected));
+  const assets = await verify(selected, policy, source);
+  return assets.status === "blocked" ? assets.reason : assets;
+}
+
 // This trial wraps only the reviewed SDK operation, never the broader
 // provider description. Keep evaluation cold, even for cached packages.
 export async function evaluate(
   host: Authority, selected: Selection, source: Source, recipe: Recipe, operands: Blob[],
   options: { cancel?: boolean; budget?: number; beforeAdoption?: () => Promise<void> } = {},
 ) {
-  const { lifetime, publicKey, catalog } = host;
-  if (!same(host.grant, selected)) return "permission";
-  if (!same(host.qualified, selected)) return "unqualified";
-  const verify = verifier(publicKey, catalog, { lifetime, assetBase: "/packages/" }, entry => check(entry, selected));
-  const assets = await verify(selected, policy, source);
-  if (assets.status === "blocked") return assets.reason;
+  const { lifetime } = host;
+  const assets = await authorize(host, selected, source);
+  if (typeof assets === "string") return assets;
   const pins = { engine, adapter: selected.adapter, extension: selected.sha256 };
   const provider = manifoldAdapter(pins, () => { throw Error("Unexpected direct worker"); });
   const adapter: Adapter = {

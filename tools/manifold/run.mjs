@@ -16,7 +16,7 @@ const adapter = hash(worker);
 const isolated = process.argv.includes("--isolated");
 // Reviewed worker built from the packed SDK with Bun 1.4.4. Changing the
 // signing fixture alone cannot admit a different worker.
-const reviewedAdapter = "fc866216aa2f937a914cd50527adca891358414f6328c2a3ec8ed58df250b830";
+const reviewedAdapter = "dd5c661d307391922329b3257cc1021f38a32c84939ab2c70297353904a71128";
 
 // Inspect only the exact digest-locked, validated binary. This is not a
 // Wasm validator for arbitrary packages. Never instantiate it on the host.
