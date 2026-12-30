@@ -15,6 +15,8 @@ The separate [slice-v1 host adapter](SLICE.md) is an opt-in contract for
 review with synthetic Wasm. It neither qualifies nor enables an engine.
 The [CAD host adapter](CAD.md) runs one bounded synthetic geometry operation
 or reads a signed, data-only generator declaration without executing it.
+The separate [Manifold trial](tools/manifold/README.md) checks a real cut
+in a test-only host. It does not expand any public runtime.
 
 ## Check the package
 

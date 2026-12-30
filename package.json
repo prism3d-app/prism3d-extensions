@@ -11,6 +11,7 @@
   "scripts": {
     "test": "bun test",
     "test:browser": "playwright test --config browser/playwright.config.ts",
+    "test:manifold": "sh tools/manifold/check.sh",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
