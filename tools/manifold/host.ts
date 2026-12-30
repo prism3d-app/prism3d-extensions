@@ -1,4 +1,4 @@
-import type { Job, Recipe, Reply } from "@prism3d/cad";
+import type { Evaluated, Job, Recipe, Reply } from "@prism3d/cad";
 import { bindAdapter, type Adapter } from "@prism3d/cad/adapter";
 import { manifoldAdapter, meshFormat } from "@prism3d/cad/manifold";
 import { type Activation, type Source, verifier } from "../../src/activation";
@@ -99,6 +99,14 @@ async function authorize(host: Authority, selected: Selection, source: Source) {
   return assets.status === "blocked" ? assets.reason : assets;
 }
 
+function partMesh(outputs: readonly Evaluated[]) {
+  const port = outputs.find(output => output.id === "part");
+  if (outputs.length !== 1 || port?.representation !== meshFormat || port.space !== "design" || port.units !== "mm") {
+    throw Error("Expected only the part mesh in design millimetres");
+  }
+  return port;
+}
+
 // This trial wraps only the reviewed SDK operation, never the broader
 // provider description. Keep evaluation cold, even for cached packages.
 export async function evaluate(
@@ -126,8 +134,7 @@ export async function evaluate(
   const json = JSON.stringify(recipe);
   const result = await client.evaluate(json, operands);
   if (!result.ok) return result.reason;
-  const port = result.outputs.find(output => output.id === "part");
-  if (result.outputs.length !== 1 || port?.representation !== meshFormat) throw Error("Expected only the part mesh");
+  const port = partMesh(result.outputs);
   const bytes = new Uint8Array(await port.data.arrayBuffer());
   await options.beforeAdoption?.();
   if (lifetime.aborted) return "withdrawn";
