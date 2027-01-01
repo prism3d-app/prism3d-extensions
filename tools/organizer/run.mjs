@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
+import { buildSha256, declarationSha256, envelope } from "./protocol.ts";
+import { signedTrial } from "./signed-run.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const wasm = readFileSync("dist/expand.wasm");
-const buildSha256 = "30dd6e66fb1ac3215dc297bc96ab01ff1bca0dc9b37c9ffba50ed304f7fa001d";
-const declarationSha256 = "32a9ce3d20d50d6da80327b4f4109c980f2bd0dd7c6cbc6a1442d1dc81f2f91f";
 
 async function inspectFixture() {
   assert.equal(hash(wasm), buildSha256);
@@ -97,7 +97,18 @@ async function inBrowser(browser) {
     (await import("/consumer.js")).run(bytes, buildSha256, declarationSha256, examples),
   { bytes: [...wasm], buildSha256, declarationSha256, examples });
   assert.deepEqual(workers, Object.keys(examples).map(() => `${origin}/worker.js`));
+  await page.close();
   return result;
+}
+
+function measuredPeak() {
+  if (!process.argv.includes("--isolated")) return null;
+  const counter = name => Number(readFileSync(`/sys/fs/cgroup/memory.${name}`, "utf8"));
+  assert.equal(counter("swap.max"), 0);
+  assert.equal(counter("max"), envelope.ceilingBytes);
+  const bytes = counter("peak");
+  assert.ok(bytes > 0 && bytes <= envelope.ceilingBytes);
+  return { method: "isolated-no-swap-cgroup-peak", bytes };
 }
 
 await inspectFixture();
@@ -111,6 +122,8 @@ try {
   console.log(JSON.stringify({ kind: "organizer-abi-fixture", target, buildSha256,
     declarationSha256: result.declarationSha256, wasmBytes: wasm.length, previews: result.results.length,
     refusals: Object.keys(result.refusedReplies).length }));
+  const admitted = await signedTrial(browser, wasm, target);
+  console.log(JSON.stringify({ ...admitted, memory: measuredPeak() }));
 } finally {
   await browser.close();
 }

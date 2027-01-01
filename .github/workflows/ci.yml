@@ -82,7 +82,7 @@ jobs:
       - run: bunx playwright install --with-deps chromium
       - run: bun run test:browser
       - run: shellcheck tools/organizer/check.sh
-      - run: bun run test:organizer
+      - run: bun run test:organizer --container
 
   verify:
     name: CI passed

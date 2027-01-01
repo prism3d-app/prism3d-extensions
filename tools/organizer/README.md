@@ -10,10 +10,11 @@ Discovery, data-only preview, input refusal and injected bad SDK replies
 start no worker. Reply controls cover stale ID or digest, undeclared
 operation, wrong port, script strings, unknown field IDs and oversized JSON.
 
-Run `bun install --frozen-lockfile`, `bunx playwright install chromium`
-and `bun run test:organizer`. On Linux without browser libraries, run
-`bun run test:organizer -- --container` instead; it uses the pinned
-Playwright image and no container network. The check verifies a locked
+Run `bun install --frozen-lockfile` and `bun run test:organizer --container`
+on Linux with Docker and cgroup v2. This uses the pinned Playwright image
+without network under a 1 GiB no-swap cap. Developer runs with
+`bunx playwright install chromium` and `bun run test:organizer` exercise
+the same browser paths but do not report a process peak. The check verifies a locked
 CAD source archive and installs its packed SDK into a throwaway directory.
 The lockfile pins WABT 1.0.39; two independent compilations of
 [`expand.wat`](expand.wat) must agree with each other and with the digest
@@ -21,9 +22,33 @@ in [`run.mjs`](run.mjs). The test also pins the original UTF-8 declaration
 and checks the Wasm frame: seven scalar arguments, one result tag, no
 imports, memory, tables or start function. No sibling checkout is used.
 
-The offline browser receives the built test bytes directly. This does
-**not** exercise signed delivery, an independent grant or qualification,
-or the shared reservation ledger and accounted retirement. No measured
-peak, withdrawal, offline missing-package recovery or publication
-authority is established. Those remain separate work under #24; neither
-this fixture nor the SDK's TypeScript reference authorizes execution.
+The `organizer-abi-fixture` control receives the built bytes directly.
+The separate `admitted-organizer-trial` uses the shared verifier with
+an ephemeral test authority and the exact declaration, Wasm, host
+adapter, worker and browser target. It checks independent grant and
+qualification before reserving one job with the same ledger key as
+geometry. All execution-path package reads, SDK validation and worker
+creation are under the reservation. The host checks currency before and
+after expansion and settlement, even for field errors. Only the exact
+seven scalars and invocation identity cross into the worker, apart from
+the verified Wasm bytes. An ordinary numeric `bin` recipe is not a
+geometry grant and the harness owns no geometry execution path.
+
+The tests open two tabs in one partition. While the delivery path holds
+the shared slot, the other tab is refused, then explicitly retries
+from verified cache. Missing cache, corrupt bytes, stale revision,
+withdrawal, expiry, rollback, mismatched host build and exhausted
+retirement credits refuse. Separate controls cancel and time out while
+the worker script is held at startup, then retry from cache in a fresh
+worker. They do not claim interruption of a running Wasm instruction.
+Each exercise starts from a disposable
+partition; the host retires all booked credits through partition
+closure instead of claiming that worker termination freed memory.
+The test ledger uses 256 MiB resident and 128 MiB per booked job under
+1 GiB. Those are credits, not estimates of JavaScript heap or Wasm size.
+The measured peak covers the whole container and both controls.
+
+#24 still needs contention against a real geometry job, fault controls
+after the worker has loaded, and independent saved-recipe replay.
+Neither this evidence nor the SDK's TypeScript reference
+authorizes production execution, assignment of a grant, or publication.
