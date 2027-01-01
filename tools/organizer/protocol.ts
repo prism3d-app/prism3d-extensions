@@ -1,11 +1,18 @@
 export const fields = ["columns", "rows", "heightUnits", "wallMm", "dividers", "lip", "magnets"] as const;
 export type Field = (typeof fields)[number];
 type Scalars = Record<Field, number>;
-type Identity = { id: string; requestSha256: string };
+export type Identity = { id: string; requestSha256: string };
 export type Request = Identity & { wasm: Uint8Array<ArrayBuffer>; scalars: Scalars };
 export type Response = Identity & {
   result: [{ outputId: "bin"; parameters: Scalars }] | { invalidCombination: Field[] };
 };
+export type Loaded = Identity & { phase: "loaded" };
+export type Execute = Identity & { phase: "execute" };
+export type Fault = Identity & { phase: "fault"; reason: "trap" | "failed" };
+
+export function sameInvocation(a: Identity, b: Identity) {
+  return a.id === b.id && a.requestSha256 === b.requestSha256;
+}
 
 export const buildSha256 = "30dd6e66fb1ac3215dc297bc96ab01ff1bca0dc9b37c9ffba50ed304f7fa001d";
 export const declarationSha256 = "32a9ce3d20d50d6da80327b4f4109c980f2bd0dd7c6cbc6a1442d1dc81f2f91f";

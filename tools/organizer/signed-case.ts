@@ -4,6 +4,7 @@ import { cadAdmissionStorage } from "../../src/cad-admission";
 import { refreshCatalog, type SignedCatalog } from "../../src/catalog";
 import { expandAdmitted, type Binding } from "./admitted";
 import { envelope, type Build } from "./protocol";
+import type { LoadedGate } from "./transport";
 
 const provider = organizerDescription({ engine: "a".repeat(64), adapter: "b".repeat(64), extension: "c".repeat(64) });
 
@@ -27,6 +28,10 @@ export function provisionTrialLedger() {
   });
 }
 
+export function waitForOwnerRelease() {
+  return navigator.locks.request(cadAdmissionStorage.name, () => {});
+}
+
 interface Trial {
   readonly publicKey: string;
   readonly catalog: SignedCatalog;
@@ -40,6 +45,8 @@ interface Trial {
   readonly effect: "ordinary" | "stale" | "withdraw";
   readonly pause?: () => Promise<void>;
   readonly exposeCancel?: (cancel: () => void) => void;
+  readonly exposeGrantLoss?: (lose: () => void) => void;
+  readonly afterLoaded?: LoadedGate;
 }
 
 export async function signedCase(trial: Trial) {
@@ -47,13 +54,16 @@ export async function signedCase(trial: Trial) {
   const lifetime = new AbortController().signal;
   const cancellation = new AbortController();
   exposeCancel?.(() => cancellation.abort());
+  let grant = authorized;
+  trial.exposeGrantLoss?.(() => { grant = null; });
   let revision = "bin-1";
   const start = performance.now();
   const result = await expandAdmitted({
     publicKey, catalog, loaded, lifetime, provider,
-    current: () => ({ revision, grant: authorized, qualified }),
+    current: () => ({ revision, grant, qualified }),
   }, {
     selected, revision, source, values, cancel: cancellation.signal,
+    ...(trial.afterLoaded ? { afterLoaded: trial.afterLoaded } : {}),
     async beforePreview() {
       await pause?.();
       if (effect === "withdraw" && await refreshCatalog(publicKey, withdrawal, lifetime)) throw Error("Withdrawal failed");

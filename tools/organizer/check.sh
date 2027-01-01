@@ -25,6 +25,7 @@ bun -e 'import { organizerJson } from "@prism3d/cad/organizer"; process.stdout.w
 node "$root/node_modules/wabt/bin/wat2wasm" tools/organizer/expand.wat -o dist/expand.wasm
 node "$root/node_modules/wabt/bin/wat2wasm" tools/organizer/expand.wat -o repeat.wasm
 cmp dist/expand.wasm repeat.wasm
+node "$root/node_modules/wabt/bin/wat2wasm" tools/organizer/trap.wat -o dist/trap.wasm
 
 if [ "${1:-}" = --stage ]; then
     # The combined test supplies its own throwaway directory.

@@ -5,7 +5,7 @@ import { withCadReservation } from "../../src/cad-admission";
 import { hash } from "../../src/cad-pin";
 import type { SignedCatalog } from "../../src/catalog";
 import type { ExtensionManifest, ExtensionPin } from "../../src/manifest";
-import { executeFixture } from "./consumer";
+import { executeFixture, type LoadedGate } from "./transport";
 import { buildSha256, compatibility, declarationSha256, envelope, limits, policy, type Build } from "./protocol";
 
 export type Binding = ExtensionPin & Build;
@@ -33,6 +33,7 @@ interface Request {
   readonly values: Values;
   readonly cancel: AbortSignal;
   readonly beforePreview?: () => Promise<void>; // test-only gates
+  readonly afterLoaded?: LoadedGate;
   readonly beforeDelivery?: () => Promise<void>;
 }
 
@@ -86,7 +87,7 @@ async function runSdk(host: Host, request: Request, assets: Verified, fence: () 
   const selection = selectedSdk(host, request.selected);
   const check = () => { if (fence()) throw Error("Expansion no longer current"); };
   const client = new Generator(() => fence() ? undefined : selection, limits,
-    job => executeFixture(wasm, job, check));
+    job => executeFixture(wasm, job, check, request.afterLoaded));
   return client.preview(declaration, request.values);
 }
 

@@ -7,18 +7,20 @@ import { signedTrial } from "./signed-run.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const wasm = readFileSync("dist/expand.wasm");
+const trap = readFileSync("dist/trap.wasm");
+const trapSha256 = "341b6b031833e91261f987494ad43223e1c06cdd5ea53150b7c8cb54443cb5dd";
 
-async function inspectFixture() {
-  assert.equal(hash(wasm), buildSha256);
-  assert.ok(wasm.length <= 16 * 1024);
+async function inspectFixture(bytes, digest) {
+  assert.equal(hash(bytes), digest);
+  assert.ok(bytes.length <= 16 * 1024);
   // Header, one type (seven scalars -> i32), one function and one export
   // followed by a code section. The section length is one byte for this
   // exact build. No import, memory, start, table or other sections fit this
   // frame. This is an assertion about the fixture, not a general validator.
   const frame = Buffer.from("0061736d01000000010c0160077f7f7f7c7f7f7f017f03020100070a0106657870616e6400000a", "hex");
-  assert.deepEqual(wasm.subarray(0, frame.length), frame);
-  assert.equal(wasm[frame.length], wasm.length - frame.length - 1);
-  const compiled = await WebAssembly.compile(wasm);
+  assert.deepEqual(bytes.subarray(0, frame.length), frame);
+  assert.equal(bytes[frame.length], bytes.length - frame.length - 1);
+  const compiled = await WebAssembly.compile(bytes);
   assert.deepEqual(WebAssembly.Module.imports(compiled), []);
   assert.deepEqual(WebAssembly.Module.exports(compiled), [{ name: "expand", kind: "function" }]);
 }
@@ -96,9 +98,13 @@ async function inBrowser(browser) {
   const result = await page.evaluate(async ({ bytes, buildSha256, declarationSha256, examples }) =>
     (await import("/consumer.js")).run(bytes, buildSha256, declarationSha256, examples),
   { bytes: [...wasm], buildSha256, declarationSha256, examples });
-  assert.deepEqual(workers, Object.keys(examples).map(() => `${origin}/worker.js`));
+  const fault = await page.evaluate(async ({ bytes, digest, declarationSha256 }) =>
+    (await import("/consumer.js")).trapControl(bytes, digest, declarationSha256),
+  { bytes: [...trap], digest: trapSha256, declarationSha256 });
+  assert.deepEqual(fault, { result: refused("failed"), loaded: 1, fault: "Organizer worker trap" });
+  assert.deepEqual(workers, Array(Object.keys(examples).length + 1).fill(`${origin}/worker.js`));
   await page.close();
-  return result;
+  return { ...result, fault };
 }
 
 function measuredPeak() {
@@ -111,7 +117,8 @@ function measuredPeak() {
   return { method: "isolated-no-swap-cgroup-peak", bytes };
 }
 
-await inspectFixture();
+await inspectFixture(wasm, buildSha256);
+await inspectFixture(trap, trapSha256);
 const browser = await chromium.launch();
 try {
   const result = await inBrowser(browser);
@@ -121,7 +128,7 @@ try {
   const target = `${process.platform}-${process.arch}/wasm32-chromium-${browser.version()}`;
   console.log(JSON.stringify({ kind: "organizer-abi-fixture", target, buildSha256,
     declarationSha256: result.declarationSha256, wasmBytes: wasm.length, previews: result.results.length,
-    refusals: Object.keys(result.refusedReplies).length }));
+    refusals: Object.keys(result.refusedReplies).length, trapControl: result.fault }));
   const admitted = await signedTrial(browser, target);
   console.log(JSON.stringify({ ...admitted, memory: measuredPeak() }));
 } finally {
