@@ -4,10 +4,12 @@ import { meshFormat } from "@prism3d/cad/manifold";
 import { verifier } from "../../src/activation";
 import { refreshCatalog, type SignedCatalog } from "../../src/catalog";
 import { hash } from "../../src/cad-pin";
-import { type Authority, evaluate } from "./host";
-import { descriptor, engine, limits, policy, type Selection } from "./profile";
+import { type Authority, candidateCheck, evaluate } from "./host";
+import { engine, limits, policy, type Selection } from "./profile";
 
-interface Inputs {
+export { admittedCase, provisionTrialLedger } from "./admission-case";
+
+export interface Inputs {
   stock: number[];
   tool: number[];
 }
@@ -22,7 +24,7 @@ interface Trial {
   cases: Inputs[];
 }
 
-function fixture(selected: Selection, { stock, tool }: Inputs) {
+export function fixture(selected: Selection, { stock, tool }: Inputs) {
   const bytes = [new Uint8Array(stock), new Uint8Array(tool)];
   const inputs = bytes.map((data, i): Source => ({
     id: i ? "tool" : "stock", representation: meshFormat, bytes: data.length, sha256: hash(data),
@@ -105,13 +107,8 @@ export async function verifyCandidate({
   expired: SignedCatalog; inventorySha256: string;
 }) {
   const lifetime = new AbortController().signal;
-  const verify = (signed: SignedCatalog, { adapter, target } = selection) =>
-    verifier(publicKey, signed, { assetBase: "/packages/", lifetime }, entry => {
-      const files = entry.artifacts.filter(file => file.role === "data");
-      const expected = hash(new TextEncoder().encode(descriptor(adapter, target)));
-      return files.length === 2 && files.some(p => p.name === "compatibility.json" && p.sha256 === expected)
-        && files.some(p => p.name === "inventory.json" && p.sha256 === inventorySha256) ? null : "incompatible";
-    });
+  const verify = (signed: SignedCatalog, selected = selection) =>
+    verifier(publicKey, signed, { assetBase: "/packages/", lifetime }, entry => candidateCheck(entry, selected, inventorySha256));
   async function read(use: ReturnType<typeof verify>, source: "release" | "cache") {
     const result = await use(selection, policy, source);
     return result.status === "blocked" ? result.reason

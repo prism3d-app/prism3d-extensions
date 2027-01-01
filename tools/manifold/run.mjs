@@ -5,8 +5,9 @@ import { chromium } from "playwright";
 import { bundle, registry } from "../../__tests__/fixtures.ts";
 import { boundaryCases, cases, nativeRequests } from "../../cad/engines/manifold/cases.mjs";
 import { checkedBytes, lockedDigest, peakMemory } from "../../cad/engines/manifold/verify.mjs";
-import { descriptor, engine, limits, policy } from "./profile.ts";
+import { descriptor, engine, limits, policy, signature } from "./profile.ts";
 import { candidateSources, manifoldCandidate } from "./package-candidate.mjs";
+import { envelope } from "./admission-limits.ts";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const read = name => readFileSync(`cad/target/manifold/${name}`);
@@ -15,6 +16,7 @@ const caller = readFileSync("dist/exercise.js");
 const worker = readFileSync("dist/worker.js");
 const adapter = hash(worker);
 const isolated = process.argv.includes("--isolated");
+const admission = process.argv.includes("--admission");
 // Reviewed worker built from the packed SDK with Bun 1.4.4. Changing the
 // signing fixture alone cannot admit a different worker.
 const reviewedAdapter = "dd5c661d307391922329b3257cc1021f38a32c84939ab2c70297353904a71128";
@@ -117,14 +119,15 @@ async function trialPage(browser, target, item) {
   const authorized = { ...item.pin, adapter, target };
   const catalog = signed([item.manifest]);
   const withdrawal = signed([], { sequence: 2, revoked: [{ id, version }] });
-  const page = await browser.newPage({ offline: true });
+  const context = await browser.newContext({ offline: true });
+  const page = await context.newPage();
   const origin = "https://trial.invalid";
   const requests = [];
-  await page.route(`${origin}/`, route => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
+  await context.route(`${origin}/`, route => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
   for (const [name, body] of [["exercise.js", caller], ["worker.js", worker]]) {
-    await page.route(`${origin}/${name}`, route => route.fulfill({ contentType: "text/javascript", body }));
+    await context.route(`${origin}/${name}`, route => route.fulfill({ contentType: "text/javascript", body }));
   }
-  await page.route(`${origin}/packages/${selection.sha256}.bin`, route => {
+  await context.route(`${origin}/packages/${selection.sha256}.bin`, route => {
     requests.push(route.request().url());
     const body = Buffer.isBuffer(item.bytes) ? item.bytes : Buffer.from(item.bytes);
     return route.fulfill({ body });
@@ -142,12 +145,12 @@ async function exercise(browser, target, tests) {
     { publicKey, catalog, selection, qualified, authorized, withdrawal, cases: inputs });
   assert.equal(requests.length, 1);
   const cuts = verify(result, tests);
-  await page.close();
+  await page.context().close();
   return { selection, cuts, denied: result.denied, lost: result.lost, stale: result.stale,
     rollback: result.rollback, revoked: result.revoked, retry: result.retry.sha256 };
 }
 
-async function verifyPackage(browser, target) {
+function candidate(target) {
   const compatibility = Buffer.from(descriptor(adapter, target));
   const build = {
     target, engineSha256: engine, adapterSha256: adapter,
@@ -159,6 +162,11 @@ async function verifyPackage(browser, target) {
   };
   const item = manifoldCandidate({ module, compatibility, policy, build, sources: candidateSources("sources") });
   const inventorySha256 = item.manifest.artifacts.find(p => p.name === "inventory.json").sha256;
+  return { item, build, inventorySha256 };
+}
+
+async function verifyPackage(browser, target) {
+  const { item, build, inventorySha256 } = candidate(target);
   const { page, requests, selection, catalog, withdrawal, publicKey, signed } = await trialPage(browser, target, item);
   let workers = 0;
   page.on("worker", () => workers++);
@@ -172,9 +180,96 @@ async function verifyPackage(browser, target) {
     rollback: "stale", revoked: "revoked", expired: "expired" });
   assert.equal(workers, 0, "Package verification started a worker");
   assert.equal(requests.length, 1);
-  await page.close();
+  await page.context().close();
   return { kind: "manifold-package-candidate", manifest: item.manifest, pin: item.pin, build, packageSha256: hash(item.bytes),
     packageBytes: item.bytes.length, cleanBuilds: isolated ? 2 : 0, elapsedMs, report };
+}
+
+function admittedRecipe({ selection, authorized, qualified, publicKey, catalog, withdrawal }, reference, inventorySha256) {
+  const representation = signature.inputs[0];
+  const inputs = [reference.part, reference.tool].map((bytes, i) => ({
+    id: i ? "tool" : "stock", representation, bytes: bytes.length, sha256: hash(bytes), references: [], space: "design", units: "mm",
+  }));
+  const recipe = {
+    protocol: 1, version: signature.version, operation: signature.operation, toleranceMm: 0.001, parameters: {},
+    pins: { engine, adapter, extension: selection.sha256 }, inputs, outputs: [{ id: "part", representation }],
+  };
+  return { selection, authorized, qualified, publicKey, catalog, withdrawal, inventorySha256, recipe,
+    geometry: { stock: [...reference.part], tool: [...reference.tool] } };
+}
+
+async function admittedPages(browser, target, { item, inventorySha256 }, reference) {
+  const binding = await trialPage(browser, target, item);
+  await binding.page.evaluate(async () => (await import("/exercise.js")).provisionTrialLedger());
+  return { ...binding, args: admittedRecipe(binding, reference, inventorySha256) };
+}
+
+function admit(page, args, mode, source, paused = false) {
+  return page.evaluate(async ({ args, mode, source, paused }) => {
+    const { admittedCase } = await import("/exercise.js");
+    const hooks = paused ? { pause: () => window.holdAdmission() } : {};
+    return admittedCase({ ...args, mode, source, ...hooks });
+  }, { args, mode, source, paused });
+}
+
+function refuseAdmission({ result, reads }, expected, count) {
+  assert.equal(result, expected);
+  assert.equal(reads, count);
+}
+
+async function contention(browser, target, material, reference) {
+  const { page, args, requests } = await admittedPages(browser, target, material, reference);
+  const other = await page.context().newPage();
+  let workers = 0;
+  for (const tab of [page, other]) tab.on("worker", () => workers++);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.exposeFunction("holdAdmission", () => { entered.resolve(); return release.promise; });
+  await other.goto(page.url());
+  const pending = admit(page, args, "cancel", "release", true);
+  let busy;
+  try {
+    await Promise.race([entered.promise, pending.then(() => { throw Error("Job did not reserve before inputs"); })]);
+    busy = await admit(other, args, "ordinary", "cache");
+    refuseAdmission(busy, "busy", 0);
+  } finally {
+    release.resolve();
+  }
+  const cancelled = await pending;
+  refuseAdmission(cancelled, "cancelled", 1);
+  const retry = await admit(other, args, "ordinary", "cache");
+  assert.equal(retry.reads, 1);
+  assert.deepEqual(Buffer.from(retry.result.bytes), reference.bytes);
+  assert.equal(retry.result.components, 1);
+  assert.ok(Math.abs(retry.result.volumeMm3 - reference.volume) <= 0.001);
+  const limit = await admit(other, args, "ordinary", "cache");
+  refuseAdmission(limit, "limit", 0);
+  assert.equal(requests.length, 1);
+  assert.equal(workers, 2);
+  await page.context().close();
+  const { bytes, ...checked } = retry.result;
+  return { busy, cancelled, retry: { ...retry, result: { ...checked, bytes: bytes.length } }, limit, workers };
+}
+
+async function fences(browser, target, material, reference) {
+  const { page, args, requests } = await admittedPages(browser, target, material, reference);
+  let workers = 0;
+  page.on("worker", () => workers++);
+  const wrong = { ...args.selection, adapter: "b".repeat(64) };
+  const grant = await admit(page, { ...args, authorized: wrong }, "ordinary", "release");
+  const qualification = await admit(page, { ...args, qualified: wrong }, "ordinary", "release");
+  const operation = await admit(page, { ...args, recipe: { ...args.recipe, operation: "mesh.union" } }, "ordinary", "release");
+  refuseAdmission(grant, "permission", 0);
+  refuseAdmission(qualification, "unqualified", 0);
+  refuseAdmission(operation, "unsupported", 0);
+  const stale = await admit(page, args, "stale", "release");
+  refuseAdmission(stale, "stale", 1);
+  const withdrawn = await admit(page, args, "withdraw", "cache");
+  refuseAdmission(withdrawn, "stale", 0);
+  assert.equal(requests.length, 1);
+  assert.equal(workers, 1);
+  await page.context().close();
+  return { grant, qualification, operation, stale, withdrawn, workers };
 }
 
 await inspectBuild();
@@ -184,16 +279,26 @@ const browser = await chromium.launch();
 try {
   const target = `${process.platform}-${process.arch}/wasm32-chromium-${browser.version()}`;
   if (isolated) assert.equal(target, "linux-arm64/wasm32-chromium-161.0.8219.4");
-  const start = performance.now();
-  const report = await exercise(browser, target, tests);
-  const elapsedMs = performance.now() - start;
-  const trialMemory = isolated ? await peakMemory(1024 ** 3) : null;
-  const candidate = await verifyPackage(browser, target);
-  const memory = isolated ? await peakMemory(1024 ** 3) : null;
-  if (memory) assert.ok(memory.bytes > 0 && memory.bytes <= 1024 ** 3);
-  console.log(JSON.stringify({ kind: "signed-manifold-trial", engine, caller: hash(caller), nativeReference: lockedDigest("boolean"),
-    inputs: lockedDigest("requests.bin"), limits, elapsedMs, memory: trialMemory, ...report }));
-  console.log(JSON.stringify({ ...candidate, memory }));
+  if (admission) {
+    const material = candidate(target);
+    const race = await contention(browser, target, material, tests[0]);
+    const current = await fences(browser, target, material, tests[0]);
+    const memory = isolated ? await peakMemory(envelope.ceilingBytes) : null;
+    if (memory) assert.ok(memory.bytes > 0 && memory.bytes <= envelope.ceilingBytes);
+    console.log(JSON.stringify({ kind: "admitted-manifold-trial", target, engine, adapter, inventorySha256: material.inventorySha256,
+      pin: material.item.pin, envelope, race, current, memory }));
+  } else {
+    const start = performance.now();
+    const report = await exercise(browser, target, tests);
+    const elapsedMs = performance.now() - start;
+    const trialMemory = isolated ? await peakMemory(1024 ** 3) : null;
+    const packageReport = await verifyPackage(browser, target);
+    const memory = isolated ? await peakMemory(1024 ** 3) : null;
+    if (memory) assert.ok(memory.bytes > 0 && memory.bytes <= 1024 ** 3);
+    console.log(JSON.stringify({ kind: "signed-manifold-trial", engine, caller: hash(caller), nativeReference: lockedDigest("boolean"),
+      inputs: lockedDigest("requests.bin"), limits, elapsedMs, memory: trialMemory, ...report }));
+    console.log(JSON.stringify({ ...packageReport, memory }));
+  }
 } finally {
   await browser.close();
 }

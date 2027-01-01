@@ -100,3 +100,39 @@ complete a linked toolchain-runtime license or corresponding-source
 review for distribution. Neither the signed test catalog nor this
 package may be installed or used as a production authority; separate
 reviewed host admission, qualification and grants would still be needed.
+
+## One admitted Manifold job
+
+For [#22](https://github.com/prism3d-app/prism3d-extensions/issues/22), the
+same build runs a third control in a separate no-swap container. A trusted
+test host binds the exact signed candidate to the shared admission ledger
+and the packed SDK. The host still owns the revision, current grant and
+qualification, and result adoption. There is no public runtime entry point.
+
+The binding refuses a different grant, qualification or operation before
+reservation. It commits a shared reservation before verifying or copying the
+package or acquiring the selected source blobs. It admits only the reviewed
+design-mm stock/tool difference. It checks the same package and current
+authority at delivery, before sources, during worker dispatch, after
+independent geometry inspection, and again after settling the reservation.
+A live result still belongs to the invoking revision; it is not an adoption
+or manufacturing receipt.
+
+The trial grants 1 GiB in the ledger, with 192 MiB marked resident and a
+416 MiB credit per admitted invocation (package capped at 42 MiB). These
+are conservative test credits, not a measured allocation breakdown or a
+supported browser policy. It keeps **all** invocation credits until the
+disposable browser partition ends, even after timeout, cancellation or
+success. A worker's `terminate()` call is not evidence of reclaimed
+memory. The test can recover within the remaining credit; it never resets
+an uncertain ledger or refunds an old worker to admit the retry.
+
+The `admitted-manifold-trial` record reports the no-swap process peak and
+timings. A second tab is refused before its source callback while the
+first owns the slot. The first job is cancelled at its worker's start
+message, the second retries from cache in a fresh worker and matches
+the native cut, and a third is refused with both credits still charged.
+Independent controls discard a checked result after a revision change
+and stop a withdrawn job before source acquisition. Local replay has
+no process-cap evidence. This slice does not admit Clipper2, union,
+intersection, local placement, additional targets or production recovery.

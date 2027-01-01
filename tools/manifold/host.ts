@@ -9,7 +9,7 @@ import { type ExtensionManifest, fields, positive, record } from "../../src/mani
 import type { Execution } from "../../src/messages";
 import { descriptor, engine, limits, policy, type Request, type Selection, signature } from "./profile";
 
-type Verified = Extract<Activation, { status: "verified" }>;
+export type Verified = Extract<Activation, { status: "verified" }>;
 export interface Authority {
   publicKey: string;
   catalog: SignedCatalog;
@@ -18,7 +18,7 @@ export interface Authority {
   lifetime: AbortSignal;
 }
 
-function same(a: Selection, b: Selection) {
+export function same(a: Selection, b: Selection) {
   return a.id === b.id && a.version === b.version && a.sha256 === b.sha256 &&
     a.adapter === b.adapter && a.target === b.target;
 }
@@ -34,7 +34,21 @@ function check(entry: ExtensionManifest, { adapter, target }: Selection) {
   return null;
 }
 
-function supported({ inputs, outputs }: Recipe) {
+function candidateMetadata(entry: ExtensionManifest, { adapter, target }: Selection, inventorySha256: string) {
+  const expected = new TextEncoder().encode(descriptor(adapter, target));
+  const data = entry.artifacts.filter(file => file.role === "data");
+  return data.length === 2
+    && data.some(p => p.name === "compatibility.json" && p.bytes === expected.length && p.sha256 === hash(expected))
+    && data.some(p => p.name === "inventory.json" && p.sha256 === inventorySha256);
+}
+
+export function candidateCheck(entry: ExtensionManifest, selected: Selection, inventorySha256: string) {
+  const module = entry.artifacts.find(file => file.role === "module");
+  if (module?.sha256 !== engine || module.bytes !== 303186 || entry.permissions.length !== 2) return "incompatible";
+  return candidateMetadata(entry, selected, inventorySha256) ? null : "incompatible";
+}
+
+export function supported({ inputs, outputs }: Recipe) {
   return inputs[0]?.id === "stock" && inputs[1]?.id === "tool" && outputs[0]?.id === "part" &&
     inputs.every(p => p.space === "design" && p.units === "mm");
 }
@@ -76,14 +90,17 @@ function mailbox(job: Job, onStart: () => void) {
   return { decode, disconnected: () => disconnected };
 }
 
-async function invoke(job: Job, assets: Verified, access: AbortSignal, onStart: () => void): Promise<Reply> {
+async function invoke(
+  job: Job, assets: Verified, access: AbortSignal, onStart: () => void, current: Verified["current"],
+): Promise<Reply> {
   const { id, recipeSha256, recipe, sources } = job;
   const input = await sources[0]!.arrayBuffer();
+  if (access.aborted || job.signal.aborted || current()) return { id, recipeSha256, ok: false, reason: "unavailable" };
   const request: Request = { id, recipeSha256, recipe, module: assets.module, input, tool: sources[1]! };
   const channel = mailbox(job, onStart);
   const create = () => new Worker("/worker.js", { type: "module" });
   const outcome = await dispatch(request, { access, cancel: job.signal, timeoutMs: limits.timeoutMs },
-    assets.current, create, channel.decode);
+    current, create, channel.decode);
   if (outcome.status !== "complete") {
     return { id, recipeSha256, ok: false, reason: channel.disconnected() ? "disconnected-result" : "failed" };
   }
@@ -99,12 +116,36 @@ async function authorize(host: Authority, selected: Selection, source: Source) {
   return assets.status === "blocked" ? assets.reason : assets;
 }
 
-function partMesh(outputs: readonly Evaluated[]) {
+export function partMesh(outputs: readonly Evaluated[]) {
   const port = outputs.find(output => output.id === "part");
   if (outputs.length !== 1 || port?.representation !== meshFormat || port.space !== "design" || port.units !== "mm") {
     throw Error("Expected only the part mesh in design millimetres");
   }
   return port;
+}
+
+export function meshClient(
+  selected: Selection, assets: Verified, lifetime: AbortSignal,
+  { cancelOnStart, workingBytes = limits.maxWorkingBytes, current = assets.current }: {
+    cancelOnStart?: boolean; workingBytes?: number; current?: Verified["current"];
+  } = {},
+) {
+  const pins = { engine, adapter: selected.adapter, extension: selected.sha256 };
+  const provider = manifoldAdapter(pins, () => { throw Error("Unexpected direct worker"); });
+  const adapter: Adapter = {
+    description: { pins, operations: [signature] },
+    requirements: r => supported(r) ? provider.requirements(r) : null,
+    open() {
+      const session = new AbortController();
+      const access = AbortSignal.any([session.signal, lifetime]);
+      return {
+        run: job => invoke(job, assets, access, () => { if (cancelOnStart) client.cancel(); }, current),
+        dispose: () => session.abort(),
+      };
+    },
+  };
+  const client = bindAdapter(adapter, { ...limits, maxWorkingBytes: workingBytes }, lifetime);
+  return client;
 }
 
 // This trial wraps only the reviewed SDK operation, never the broader
@@ -116,21 +157,9 @@ export async function evaluate(
   const { lifetime } = host;
   const assets = await authorize(host, selected, source);
   if (typeof assets === "string") return assets;
-  const pins = { engine, adapter: selected.adapter, extension: selected.sha256 };
-  const provider = manifoldAdapter(pins, () => { throw Error("Unexpected direct worker"); });
-  const adapter: Adapter = {
-    description: { pins, operations: [signature] },
-    requirements: r => supported(r) ? provider.requirements(r) : null,
-    open() {
-      const session = new AbortController();
-      const access = AbortSignal.any([session.signal, lifetime]);
-      return {
-        run: job => invoke(job, assets, access, () => { if (options.cancel) client.cancel(); }),
-        dispose: () => session.abort(),
-      };
-    },
-  };
-  const client = bindAdapter(adapter, { ...limits, maxWorkingBytes: options.budget ?? limits.maxWorkingBytes }, lifetime);
+  const client = meshClient(selected, assets, lifetime, {
+    cancelOnStart: options.cancel ?? false, workingBytes: options.budget ?? limits.maxWorkingBytes,
+  });
   const json = JSON.stringify(recipe);
   const result = await client.evaluate(json, operands);
   if (!result.ok) return result.reason;
