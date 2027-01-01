@@ -158,3 +158,34 @@ the withdrawn package. This test does not install a real organizer
 geometry provider. Both trial contexts retire job credits until disposal;
 the report measures whole-container peak, not supported target headroom
 or production recovery.
+
+## Separate Manifold union and intersection candidates
+
+[Architecture PR #37](https://github.com/prism3d-app/prism3d-architecture/pull/37)
+reviews these next test-only operation profiles for
+[#22](https://github.com/prism3d-app/prism3d-extensions/issues/22).
+The same command builds two fixed, host-owned workers and gives each
+operation its own package identity, signed descriptor, current grant
+and independent qualification. Both use the same locked `boolean.wasm`,
+shared ledger and packed SDK binding; neither changes the original
+difference pin or extends what a difference grant can do.
+
+The positive control independently places a translated stock and a
+rotated centimetre cutter before admission, checks the placed bytes
+against the native reference, and passes only those ordered design-mm
+operands to the worker. A local-frame request must fail at the binding.
+For each operation, a difference grant or qualification and a mismatched
+recipe are refused before package fetch, worker start, or source reads.
+Each trial cancels on worker startup and explicitly retries after
+verifying the cached package, with the previous charge still retired.
+The complete output is checked for one closed component, expected bounds
+and volume, and exact native bytes for the same indexed inputs.
+
+Union tests gap, contact and damaged or inverted inputs; intersection
+tests empty overlap. Withdrawal before source acquisition and exhausted
+capacity return no result. Each operation has a separate no-swap
+container. The `admitted-manifold-operation` record reports timing,
+input digests, package identity, refusals and whole-container peak.
+Local replay has no process-cap evidence. Clipper2, arbitrary local
+placement, production admission and enablement are not part of these
+profiles.

@@ -7,7 +7,7 @@ import { hash } from "../../src/cad-pin";
 import { type Authority, candidateCheck, evaluate } from "./host";
 import { engine, limits, policy, type Selection } from "./profile";
 
-export { admittedCase, provisionTrialLedger } from "./admission-case";
+export { admittedCase, placeFixture, provisionTrialLedger } from "./admission-case";
 
 export interface Inputs {
   stock: number[];

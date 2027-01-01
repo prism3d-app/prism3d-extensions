@@ -40,3 +40,13 @@ test("refuse drift and missing or duplicated package material", () => {
   expect(() => assembleCandidate(policy, [module, sources[0], sources[2]])).toThrow("Invalid candidate manifest");
   expect(() => assembleCandidate(policy, [module, ...sources, notice])).toThrow("Invalid candidate manifest");
 });
+
+test("separate operation identities do not overwrite the existing difference identity", () => {
+  const files = [module, ...sources];
+  const difference = assembleCandidate(policy, files);
+  const union = assembleCandidate(policy, files, "test.manifold-union");
+  const intersection = assembleCandidate(policy, files, "test.manifold-intersection");
+  expect(difference.pin.id).toBe("test.manifold-candidate");
+  expect(union.bytes).toEqual(difference.bytes);
+  expect(new Set([difference.pin.sha256, union.pin.sha256, intersection.pin.sha256]).size).toBe(3);
+});

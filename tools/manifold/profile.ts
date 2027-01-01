@@ -21,6 +21,7 @@ export function descriptor(adapter: string, target: string) {
 export interface Selection extends ExtensionPin {
   readonly adapter: string;
   readonly target: string;
+  readonly caller?: string;
 }
 
 export interface Request extends Invocation {

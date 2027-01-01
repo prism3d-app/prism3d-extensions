@@ -77,10 +77,10 @@ export function candidateSources(directory) {
   ];
 }
 
-export function assembleCandidate(policy, files) {
+export function assembleCandidate(policy, files, id = "test.manifold-candidate") {
   const { protocol, ...profile } = policy;
   const manifest = {
-    ...profile, id: "test.manifold-candidate", publisher: "prism3d", version: "1.0.0",
+    ...profile, id, publisher: "prism3d", version: "1.0.0",
     host: { min: 1, max: 1 }, protocol: { min: protocol, max: protocol },
     artifacts: files.map(({ role, name, bytes }) => ({ role, name, bytes: bytes.length, sha256: digest(bytes) })),
   };
@@ -90,7 +90,7 @@ export function assembleCandidate(policy, files) {
   return { manifest, bytes, pin };
 }
 
-export function manifoldCandidate({ module, compatibility, policy, sources, build }) {
+export function manifoldCandidate({ module, compatibility, policy, sources, build, id }) {
   const inventory = {
     schema: 1, purpose: "test-only", sources: sourceArchives, ...build,
     compatibilitySha256: digest(compatibility),
@@ -100,5 +100,5 @@ export function manifoldCandidate({ module, compatibility, policy, sources, buil
     file("data", "compatibility.json", compatibility),
     file("data", "inventory.json", Buffer.from(JSON.stringify(inventory))),
     ...sources,
-  ]);
+  ], id);
 }
