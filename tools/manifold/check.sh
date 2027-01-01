@@ -37,6 +37,7 @@ if [ "${1:-}" = --local ]; then
     mkdir -p cad/target/manifold
     cp "$2/boolean.wasm" "$2/native.results" cad/target/manifold/
     node tools/manifold/run.mjs
+    node tools/manifold/run.mjs --admission
     exit
 fi
 
@@ -50,7 +51,11 @@ cmp first-build/native.results cad/target/manifold/native.results
 bun build tools/manifold/exercise.ts tools/manifold/worker.ts --target=browser --outdir=first-build
 cmp first-build/worker.js dist/worker.js
 image=mcr.microsoft.com/playwright@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
-docker run --rm --init --platform linux/arm64 --network none --memory=1g --memory-swap=1g --shm-size=256m \
-    --mount "type=bind,src=$work,dst=/suite,readonly" \
-    --mount "type=bind,src=$root/node_modules,dst=/suite/node_modules,readonly" \
-    -w /suite "$image" node tools/manifold/run.mjs --isolated
+offline() {
+    docker run --rm --init --platform linux/arm64 --network none --memory=1g --memory-swap=1g --shm-size=256m \
+        --mount "type=bind,src=$work,dst=/suite,readonly" \
+        --mount "type=bind,src=$root/node_modules,dst=/suite/node_modules,readonly" \
+        -w /suite "$image" node tools/manifold/run.mjs --isolated "$@"
+}
+offline
+offline --admission
