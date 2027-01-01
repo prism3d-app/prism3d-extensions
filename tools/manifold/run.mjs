@@ -8,6 +8,7 @@ import { checkedBytes, lockedDigest, peakMemory } from "../../cad/engines/manifo
 import { descriptor, engine, limits, policy, signature } from "./profile.ts";
 import { candidateSources, manifoldCandidate } from "./package-candidate.mjs";
 import { envelope } from "./admission-limits.ts";
+import { sharedTrial } from "./shared-run.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const read = name => readFileSync(`cad/target/manifold/${name}`);
@@ -17,6 +18,7 @@ const worker = readFileSync("dist/worker.js");
 const adapter = hash(worker);
 const isolated = process.argv.includes("--isolated");
 const admission = process.argv.includes("--admission");
+const shared = process.argv.includes("--shared");
 // Reviewed worker built from the packed SDK with Bun 1.4.4. Changing the
 // signing fixture alone cannot admit a different worker.
 const reviewedAdapter = "dd5c661d307391922329b3257cc1021f38a32c84939ab2c70297353904a71128";
@@ -272,6 +274,14 @@ async function fences(browser, target, material, reference) {
   return { grant, qualification, operation, stale, withdrawn, workers };
 }
 
+function sharedMesh(target, reference) {
+  const { item, inventorySha256 } = candidate(target);
+  const selection = { ...item.pin, adapter, target };
+  return { item, caller, worker,
+    args: authority => admittedRecipe({ ...authority, selection, qualified: selection, authorized: selection },
+      reference, inventorySha256) };
+}
+
 await inspectBuild();
 assert.equal(adapter, reviewedAdapter);
 const tests = references();
@@ -279,7 +289,13 @@ const browser = await chromium.launch();
 try {
   const target = `${process.platform}-${process.arch}/wasm32-chromium-${browser.version()}`;
   if (isolated) assert.equal(target, "linux-arm64/wasm32-chromium-161.0.8219.4");
-  if (admission) {
+  if (shared) {
+    const reference = tests[0];
+    const report = await sharedTrial(browser, target, sharedMesh(target, reference), reference);
+    const memory = isolated ? await peakMemory(envelope.ceilingBytes) : null;
+    if (memory) assert.ok(memory.bytes > 0 && memory.bytes <= envelope.ceilingBytes);
+    console.log(JSON.stringify({ ...report, memory }));
+  } else if (admission) {
     const material = candidate(target);
     const race = await contention(browser, target, material, tests[0]);
     const current = await fences(browser, target, material, tests[0]);

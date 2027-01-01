@@ -136,3 +136,25 @@ Independent controls discard a checked result after a revision change
 and stop a withdrawn job before source acquisition. Local replay has
 no process-cap evidence. This slice does not admit Clipper2, union,
 intersection, local placement, additional targets or production recovery.
+
+## One slot for expansion and geometry
+
+The same command also stages the
+[pinned organizer package](../organizer/README.md) from its separately
+packed CAD SDK. A fresh offline container runs the `shared-cad-admission-trial`
+in both directions. One test catalog approves both immutable packages.
+Two tabs share an origin and the same ledger; the trial holds the first
+worker's script response at startup. The other profile must return `busy`
+without fetching its package or starting a worker. A refused Manifold
+call must also report zero source reads. Releasing the startup gate
+produces the checked first result; only an explicit second attempt
+may start. Both Manifold outputs must match the same native cut.
+
+The reverse race also withdraws the organizer package after saving a
+numeric `bin` recipe. An independent SDK geometry fixture can replay the
+saved recipe only with its own grant. The expansion pin is not a grant
+for that fixture, and replay must not start an organizer worker or fetch
+the withdrawn package. This test does not install a real organizer
+geometry provider. Both trial contexts retire job credits until disposal;
+the report measures whole-container peak, not supported target headroom
+or production recovery.

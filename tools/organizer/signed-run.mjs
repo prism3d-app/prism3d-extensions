@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { registry } from "../../__tests__/fixtures.ts";
 import { manifest as validManifest } from "../../src/manifest.ts";
 import { buildSha256, compatibility, declarationSha256, envelope, policy } from "./protocol.ts";
+import { replayAfterWithdrawal } from "./replay-run.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const defaults = { columns: 3, rows: 2, heightUnits: 4, wallMm: 3, dividers: false, lip: false, magnets: false };
@@ -174,22 +175,45 @@ async function interrupted(browser, bundles, item, args) {
   }
 }
 
-export async function signedTrial(browser, wasm, target) {
-  const declaration = readFileSync("dist/declaration.json");
+async function savedControl(browser, bundles, item, args) {
+  const replayBundle = readFileSync("dist/replay-case.js");
+  const host = await pages(browser, { ...bundles, "replay-case": replayBundle }, item);
+  try {
+    const produced = await run(host.left, args, { source: "release" });
+    checkPreview(produced, args.selected, 3);
+    const [recipe] = produced.result.recipes;
+    const replay = await replayAfterWithdrawal(host.right, args, recipe, () => run(host.right, args));
+    assert.deepEqual(host.fetches, [host.urls.package]);
+    assert.deepEqual(host.workers, [`${host.origin}/worker.js`]);
+    return replay;
+  } finally {
+    await host.context.close();
+  }
+}
+
+export function organizerCandidate(target, dist = "dist") {
+  const wasm = readFileSync(`${dist}/expand.wasm`);
+  const declaration = readFileSync(`${dist}/declaration.json`);
+  assert.equal(hash(wasm), buildSha256);
   assert.equal(hash(declaration), declarationSha256);
-  const adapter = readFileSync("dist/signed-case.js"), worker = readFileSync("dist/worker.js");
+  const adapter = readFileSync(`${dist}/signed-case.js`), worker = readFileSync(`${dist}/worker.js`);
   const loaded = { adapter: hash(adapter), worker: hash(worker), target };
   assert.deepEqual({ adapter: loaded.adapter, worker: loaded.worker }, reviewed, "Unreviewed organizer host bundle");
   const item = signedPackage(wasm, declaration, loaded);
+  return { item, loaded, bundles: { "signed-case": adapter, worker }, defaults };
+}
+
+export async function signedTrial(browser, target) {
+  const { item, loaded, bundles } = organizerCandidate(target);
   const { publicKey, signed } = registry();
   const selected = { ...item.pin, ...loaded };
   const withdrawal = signed([], { sequence: 2, revoked: [{ id: selected.id, version: selected.version }] });
   const args = { publicKey, selected, loaded, authorized: selected, qualified: selected,
     catalog: signed([item.manifest]), withdrawal, values: defaults, source: "cache", effect: "ordinary" };
-  const bundles = { "signed-case": adapter, worker };
   const expiredCatalog = signed([item.manifest], { sequence: 2, expiresAt: 1 });
   const delivery = await deliveryControls(browser, bundles, item, args, expiredCatalog);
   const cancellation = await interrupted(browser, bundles, item, args);
+  const savedReplay = await savedControl(browser, bundles, item, args);
   const host = await pages(browser, bundles, item);
   try {
     const denied = await metadataRefusals(host.left, args);
@@ -207,7 +231,7 @@ export async function signedTrial(browser, wasm, target) {
     assert.deepEqual(host.workers, Array(3).fill(`${host.origin}/worker.js`));
     const timingsMs = { initial: initial.elapsedMs, retry: retry.elapsedMs, busy: busy.elapsedMs };
     return { kind: "admitted-organizer-trial", target, buildSha256, declarationSha256, loaded, pin: item.pin,
-      packageBytes: item.bytes.length, envelope, timingsMs, denied, missing, busy, ...later, delivery, cancellation,
+      packageBytes: item.bytes.length, envelope, timingsMs, denied, missing, busy, ...later, delivery, cancellation, savedReplay,
       workerStarts: host.workers.length };
   } finally {
     await host.context.close();

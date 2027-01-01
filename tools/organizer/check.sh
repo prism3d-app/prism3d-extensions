@@ -19,12 +19,17 @@ tar -xzf cad.tar.gz --strip-components=1 -C cad
 tar -xzf sdk.tgz --strip-components=1 -C node_modules/@prism3d/cad
 "$root/node_modules/.bin/tsc" --noEmit -p tools/organizer
 bun build tools/organizer/consumer.ts tools/organizer/worker.ts tools/organizer/signed-case.ts --target=browser --outdir=dist
+# Keep the independently authorized replay outside the digest-locked expansion build.
+bun build tools/organizer/replay-case.ts --target=browser --outdir=dist
 bun -e 'import { organizerJson } from "@prism3d/cad/organizer"; process.stdout.write(organizerJson);' > dist/declaration.json
 node "$root/node_modules/wabt/bin/wat2wasm" tools/organizer/expand.wat -o dist/expand.wasm
 node "$root/node_modules/wabt/bin/wat2wasm" tools/organizer/expand.wat -o repeat.wasm
 cmp dist/expand.wasm repeat.wasm
 
-if [ "${1:-}" = --container ]; then
+if [ "${1:-}" = --stage ]; then
+    # The combined test supplies its own throwaway directory.
+    cp -R dist "${2:?missing staging directory}/"
+elif [ "${1:-}" = --container ]; then
     # Same Playwright revision as CI, for hosts without Chromium libraries.
     image=mcr.microsoft.com/playwright@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
     docker run --rm --init --network none --memory=1g --memory-swap=1g --shm-size=256m \
