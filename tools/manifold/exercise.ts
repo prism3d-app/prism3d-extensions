@@ -1,10 +1,11 @@
 import type { Recipe, Source } from "@prism3d/cad";
 import { decodeMesh, inspectMesh } from "@prism3d/cad/analysis";
 import { meshFormat } from "@prism3d/cad/manifold";
+import { verifier } from "../../src/activation";
 import { refreshCatalog, type SignedCatalog } from "../../src/catalog";
 import { hash } from "../../src/cad-pin";
 import { type Authority, evaluate } from "./host";
-import { engine, limits, type Selection } from "./profile";
+import { descriptor, engine, limits, policy, type Selection } from "./profile";
 
 interface Inputs {
   stock: number[];
@@ -96,4 +97,34 @@ export async function run({ publicKey, selection, authorized, qualified, catalog
   const rollback = await evaluate(fresh, selection, "cache", recipe, operands);
   const revoked = await evaluate({ ...fresh, catalog: withdrawal }, selection, "cache", recipe, operands);
   return { installed, denied, cuts, lost, retry, stale, rollback, revoked };
+}
+
+export async function verifyCandidate({
+  publicKey, selection, catalog, withdrawal, expired, inventorySha256,
+}: Pick<Trial, "publicKey" | "selection" | "catalog" | "withdrawal"> & {
+  expired: SignedCatalog; inventorySha256: string;
+}) {
+  const lifetime = new AbortController().signal;
+  const verify = (signed: SignedCatalog, { adapter, target } = selection) =>
+    verifier(publicKey, signed, { assetBase: "/packages/", lifetime }, entry => {
+      const files = entry.artifacts.filter(file => file.role === "data");
+      const expected = hash(new TextEncoder().encode(descriptor(adapter, target)));
+      return files.length === 2 && files.some(p => p.name === "compatibility.json" && p.sha256 === expected)
+        && files.some(p => p.name === "inventory.json" && p.sha256 === inventorySha256) ? null : "incompatible";
+    });
+  async function read(use: ReturnType<typeof verify>, source: "release" | "cache") {
+    const result = await use(selection, policy, source);
+    return result.status === "blocked" ? result.reason
+      : { engineSha256: hash(new Uint8Array(await result.module.arrayBuffer())),
+        inventorySha256: hash(new Uint8Array(await result.data.get("inventory.json")!.arrayBuffer())) };
+  }
+  const wrongAdapter = await read(verify(catalog, { ...selection, adapter: "b".repeat(64) }), "release");
+  const wrongTarget = await read(verify(catalog, { ...selection, target: "different" }), "release");
+  const verified = await read(verify(catalog), "release");
+  const offline = await read(verify(catalog), "cache");
+  if (await refreshCatalog(publicKey, withdrawal, lifetime)) throw Error("Candidate withdrawal not recorded");
+  const rollback = await read(verify(catalog), "cache");
+  const revoked = await read(verify(withdrawal), "cache");
+  const staleApproval = await read(verify(expired), "cache");
+  return { wrongAdapter, wrongTarget, verified, offline, rollback, revoked, expired: staleApproval };
 }
