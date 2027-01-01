@@ -19,6 +19,18 @@ tar -xzf cad.tar.gz --strip-components=1 -C cad
 tar -xzf sdk.tgz --strip-components=1 -C node_modules/@prism3d/cad
 "$root/node_modules/.bin/tsc" --noEmit -p tools/manifold
 bun build tools/manifold/exercise.ts tools/manifold/worker.ts --target=browser --outdir=dist
+mkdir sources
+node --input-type=module -e '
+    import { sourceArchives } from "./tools/manifold/package-candidate.mjs";
+    for (const { archive, size, url } of sourceArchives) console.log(archive, size, url);
+' > source-urls
+while read -r name size url; do
+    curl -fsSL --retry 3 --proto '=https' --max-filesize "$size" "$url" -o "sources/$name"
+done < source-urls
+node --input-type=module -e '
+    import { stageCandidateSources } from "./tools/manifold/package-candidate.mjs";
+    stageCandidateSources("sources");
+'
 
 if [ "${1:-}" = --local ]; then
     # Developer replay of the same two locked artifacts. No peak evidence.
@@ -29,6 +41,14 @@ if [ "${1:-}" = --local ]; then
 fi
 
 (cd cad && sh engines/manifold/build.sh)
+# The build script starts a clean, network-isolated compiler container each time.
+mkdir first-build
+cp cad/target/manifold/boolean.wasm cad/target/manifold/native.results first-build/
+(cd cad && sh engines/manifold/build.sh)
+cmp first-build/boolean.wasm cad/target/manifold/boolean.wasm
+cmp first-build/native.results cad/target/manifold/native.results
+bun build tools/manifold/exercise.ts tools/manifold/worker.ts --target=browser --outdir=first-build
+cmp first-build/worker.js dist/worker.js
 image=mcr.microsoft.com/playwright@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
 docker run --rm --init --platform linux/arm64 --network none --memory=1g --memory-swap=1g --shm-size=256m \
     --mount "type=bind,src=$work,dst=/suite,readonly" \

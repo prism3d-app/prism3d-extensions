@@ -10,7 +10,7 @@ and [review limits](https://github.com/prism3d-app/prism3d-extensions/issues/15#
 ## Reproduce
 
 From the repository root on Linux ARM64 with Docker, cgroup v2, `curl`,
-`sha256sum`, Bun 1.4.4 and Node 24.22.1:
+`sha256sum`, `unzip`, Bun 1.4.4 and Node 24.22.1:
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
@@ -22,8 +22,9 @@ packs the SDK, typechecks the isolated consumer against its installed
 tarball and rebuilds the [locked native and Wasm fixtures](https://github.com/prism3d-app/prism3d-cad/blob/05b1bb4fb9885505204ba4bbecf895148711ab5b/engines/manifold/README.md)
 in the SDK's pinned compiler image. No sibling checkout is used. The build
 verifies the upstream notices; see that link for provenance, license terms
-and limitations. The temporary signed package uses the **synthetic** test
-authority and placeholder ancillary artifacts. Never distribute it.
+and limitations. The geometry trial still uses its original fixture package.
+A separate packaging control uses the same **ephemeral test authority**
+with actual source and notice artifacts. Never distribute either package.
 
 For development only, install Playwright Chromium and run
 `bun run test:manifold --local /absolute/path/to/artifacts` with the two
@@ -67,3 +68,35 @@ not a claim that `--local` rebuilt it. Changed artifacts or limits require
 review, not automatic re-pinning. Rollback removes the trial; it never
 restores older registry state. Neither this evidence nor a passing SDK
 comparison authorizes publication, application activation or Beta acceptance.
+
+## Verification-only package candidate
+
+For [#23](https://github.com/prism3d-app/prism3d-extensions/issues/23), the
+same command assembles a separate `test.manifold-candidate` in the existing
+version-1 format. It binds the two exact public source ZIPs, Apache license,
+CAD NOTICE and upstream notice-bearing source text. ZIPs are checked before
+extracting only named notice members. The signed manifest binds the
+compatibility descriptor and `inventory.json` along with all artifact bytes.
+The inventory records the original source commits, compiler image and
+build input digests, exact host-owned worker and engine, target, operation
+and limits. No glue is packaged or supplied by the archive.
+
+The isolated run rebuilds the locked bridge and native reference in two
+fresh compiler containers and compares the module, native result stream
+and separately built host worker bytes. The package verifier then
+checks one release delivery and a cache-only repeat in a fresh offline
+browser context, with **no worker start**. Wrong adapter and target,
+expiry, withdrawal and catalog rollback are negative controls. Inspect
+the `manifold-package-candidate` JSON line for the manifest, package
+digest, inventory digest and outcomes. Its peak is the whole isolated
+run through the verification control, not a per-package RSS bound;
+`--local` reports no rebuild or peak evidence.
+
+This is internal evidence for one `mesh.difference/1` candidate on the
+isolated Linux ARM64 Chromium target. Local replays are development only.
+No other operations, providers, browser targets, Workspace or Workshop
+integration are qualified. The upstream/CAD files carried here do not
+complete a linked toolchain-runtime license or corresponding-source
+review for distribution. Neither the signed test catalog nor this
+package may be installed or used as a production authority; separate
+reviewed host admission, qualification and grants would still be needed.
