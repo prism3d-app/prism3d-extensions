@@ -195,3 +195,7 @@ and worker bundles without Docker or native fixtures. It uses the exact
 same repository-local staging layout as the isolated run; Bun includes
 relative dependency paths in emitted comments, so building through a
 different directory or symlink layout can change the caller digest.
+
+The same launcher runs the separately signed
+[Clipper2 grid-prism controls](../clipper2/README.md). They use the
+existing CAD reservation ledger and do not change these Manifold pins.

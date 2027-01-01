@@ -6,11 +6,11 @@ const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const placed = { space: "design", units: "mm" };
 const stockPlacement = { space: "local", units: "mm", transform: [1, 0, 0, 2, 0, 1, 0, -3, 0, 0, 1, 1] };
 
-async function openTrial(browser, { item, caller, worker, selection, operation, publicKey, catalog }) {
+async function openTrial(browser, { item, caller, worker, selection, operation, publicKey, catalog, workerName }) {
   const context = await browser.newContext({ offline: true });
   const page = await context.newPage();
   const traffic = { packageRequests: 0, workers: 0 };
-  const workerPath = operation === "mesh.union" ? "union-worker.js" : "intersection-worker.js";
+  const workerPath = workerName ?? (operation === "mesh.union" ? "union-worker.js" : "intersection-worker.js");
   await context.route(`${origin}/`, route => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
   for (const [path, body] of [["exercise.js", caller], [workerPath, worker]]) {
     await context.route(`${origin}/${path}`, route => route.fulfill({ contentType: "text/javascript", body }));
@@ -68,7 +68,8 @@ function refused({ result, reads, elapsedMs }, reason, count) {
 async function authorityRefusals(page, args, difference) {
   const wrongGrant = await invoke(page, { ...args, authorized: difference }, "release");
   const wrongQualification = await invoke(page, { ...args, qualified: difference }, "release");
-  const wrongOperation = await invoke(page, { ...args, recipe: { ...args.recipe, operation: "mesh.difference" } }, "release");
+  const other = args.operation === "mesh.difference" ? "mesh.union" : "mesh.difference";
+  const wrongOperation = await invoke(page, { ...args, recipe: { ...args.recipe, operation: other } }, "release");
   const local = { ...args.recipe.inputs[0], ...stockPlacement };
   const wrongFrame = await invoke(page, { ...args, recipe: { ...args.recipe, inputs: [local, args.recipe.inputs[1]] } }, "release");
   return {
@@ -79,15 +80,20 @@ async function authorityRefusals(page, args, difference) {
   };
 }
 
-function checkedPositive({ result, reads, elapsedMs }, reference) {
+function checkedPositive({ result, reads, elapsedMs }, reference, compare) {
   assert.equal(reads, 1);
   assert.ok(result && typeof result === "object", JSON.stringify(result));
   const { bytes, components, ...evidence } = result;
   assert.equal(components, 1);
   assert.ok(Math.abs(result.volumeMm3 - reference.volume) <= 0.001);
-  assert.deepEqual(result.bounds, reference.bounds);
-  assert.deepEqual(Buffer.from(bytes), reference.bytes);
-  return { ...evidence, bytes: bytes.length, elapsedMs, components, nativeAgreement: true };
+  const output = Buffer.from(bytes);
+  let comparison;
+  if (compare) comparison = compare(output, reference);
+  else {
+    assert.deepEqual(result.bounds, reference.bounds);
+    assert.deepEqual(output, reference.bytes);
+  }
+  return { ...evidence, bytes: bytes.length, elapsedMs, components, nativeAgreement: true, ...comparison };
 }
 
 async function success(browser, profile, reference, localStock) {
@@ -98,7 +104,7 @@ async function success(browser, profile, reference, localStock) {
     const denied = await authorityRefusals(trial.page, args, profile.difference);
     assert.deepEqual(trial.traffic, { packageRequests: 0, workers: 0 });
     const cancelled = refused(await invoke(trial.page, args, "release", "cancel"), "cancelled", 1);
-    const positive = checkedPositive(await invoke(trial.page, args), reference);
+    const positive = checkedPositive(await invoke(trial.page, args), reference, profile.compare);
     const budget = refused(await invoke(trial.page, args), "limit", 0);
     assert.deepEqual(trial.traffic, { packageRequests: 1, workers: 2 });
     return { denied, cancelled, positive, budget, placedInputSha256: positioned.inputDigests };
@@ -130,13 +136,31 @@ async function withdrawal(browser, profile, reference) {
   const trial = await openTrial(browser, profile);
   try {
     const args = request(trial, profile, reference);
-    checkedPositive(await invoke(trial.page, args, "release"), reference);
+    const first = await invoke(trial.page, args, "release", profile.stale ? "stale" : "ordinary");
+    const stale = profile.stale ? refused(first, "stale", 1) : null;
+    if (!stale) checkedPositive(first, reference);
     const denied = await invoke(trial.page, args, "cache", "withdraw");
     assert.deepEqual(trial.traffic, { packageRequests: 1, workers: 1 });
-    return refused(denied, "stale", 0);
+    const withdrawn = refused(denied, "stale", 0);
+    return stale ? { stale, withdrawn } : withdrawn;
   } finally {
     await trial.context.close();
   }
+}
+
+async function extraPositives(browser, profile) {
+  const records = [];
+  for (const reference of profile.controls ?? []) {
+    const trial = await openTrial(browser, profile);
+    try {
+      const result = await invoke(trial.page, request(trial, profile, reference), "release");
+      records.push({ fixture: reference.label, ...checkedPositive(result, reference, profile.compare) });
+      assert.deepEqual(trial.traffic, { packageRequests: 1, workers: 1 });
+    } finally {
+      await trial.context.close();
+    }
+  }
+  return records;
 }
 
 export async function operationTrial(browser, profile, [reference, ...negative], localStock) {
@@ -144,6 +168,7 @@ export async function operationTrial(browser, profile, [reference, ...negative],
   const checked = await success(browser, profile, reference, localStock);
   const refusals = await negatives(browser, profile, negative);
   const withdrawn = await withdrawal(browser, profile, reference);
+  const controls = await extraPositives(browser, profile);
   return { kind: "admitted-manifold-operation", operation: profile.operation, pin: profile.item.pin,
-    target: profile.selection.target, ...checked, refusals, withdrawn };
+    target: profile.selection.target, ...checked, refusals, withdrawn, ...(controls.length && { controls }) };
 }
