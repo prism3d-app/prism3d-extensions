@@ -129,8 +129,10 @@ and per-build evidence before [application integration](https://github.com/prism
 The [reviewed boundary](https://github.com/prism3d-app/prism3d-architecture/blob/62ea4648e1caf81dd686de0bbca1ea6d545705c3/docs/cad-runtime-admission.md)
 starts with one Manifold difference invocation at a time per cooperating
 origin and browser storage partition. [Extensions #19](https://github.com/prism3d-app/prism3d-extensions/issues/19)
-has an internal [admission ledger](src/cad-admission.ts). No public entry
-point, production provisioning or real provider uses it yet.
+has an internal [admission ledger](src/cad-admission.ts). The
+[Manifold trial](tools/manifold/README.md#one-admitted-manifold-job) exercises
+it with the real pinned kernel and test authority; there is no public entry
+point or production provisioning.
 
 The ledger takes a host-derived byte reservation, covering the full job,
 from a pre-provisioned measured ceiling after resident and retained
@@ -147,17 +149,17 @@ origin lock becomes available. Missing, invalid or non-durable storage
 returns `unavailable`. There is no automatic provisioning, expiry,
 reset or worker-termination refund. The browser tests provision a
 disposable ledger, abort storage writes, close the owner tab, and check
-that a separate tab still refuses. This is accounting evidence, not a
-process peak or crash-recovery guarantee. The pinned worker, live
-authority and revision checks, measured headroom and an accounted
-recovery policy for real invocations still require integration and
-qualification. The synthetic runtime above and the existing Manifold
-trial are unchanged.
+that a separate tab still refuses. The isolated provider trials measure
+their whole-container peaks with booked retirement credits; those runs
+do not establish a supported production headroom or crash-recovery
+policy. The synthetic runtime above is unchanged.
 
 ## Organizer ABI evidence
 
 The [organizer fixture](tools/organizer/README.md) exercises the
 [reviewed scalar/tag design](https://github.com/prism3d-app/prism3d-architecture/pull/34)
-against a packed SDK in Chromium. It is a direct test harness, not a
-signed package, qualified executor or host entry point. The data-only
-reader still refuses executor declarations.
+against a packed SDK in Chromium. It checks both direct ABI behavior and a
+separate, signed test package with independent grant and qualification
+checks and the shared ledger. The data-only reader still refuses executor
+declarations. Neither test supplies a production-qualified executor,
+a public runtime entry point or a downstream geometry grant.
