@@ -8,6 +8,7 @@ import { dispatch } from "../../src/dispatch";
 import { type ExtensionManifest, fields, positive, record } from "../../src/manifest";
 import type { Execution } from "../../src/messages";
 import { descriptor, engine, limits, policy, type Request, type Selection, signature } from "./profile";
+import { compatibility, type MeshOperation, signatureFor } from "./operation-profile";
 
 export type Verified = Extract<Activation, { status: "verified" }>;
 export interface Authority {
@@ -20,7 +21,7 @@ export interface Authority {
 
 export function same(a: Selection, b: Selection) {
   return a.id === b.id && a.version === b.version && a.sha256 === b.sha256 &&
-    a.adapter === b.adapter && a.target === b.target;
+    a.adapter === b.adapter && a.target === b.target && a.caller === b.caller;
 }
 
 function check(entry: ExtensionManifest, { adapter, target }: Selection) {
@@ -34,18 +35,20 @@ function check(entry: ExtensionManifest, { adapter, target }: Selection) {
   return null;
 }
 
-function candidateMetadata(entry: ExtensionManifest, { adapter, target }: Selection, inventorySha256: string) {
-  const expected = new TextEncoder().encode(descriptor(adapter, target));
+function candidateMetadata(entry: ExtensionManifest, selected: Selection, inventorySha256: string, operation: MeshOperation) {
+  const expected = new TextEncoder().encode(compatibility(selected, operation));
   const data = entry.artifacts.filter(file => file.role === "data");
   return data.length === 2
     && data.some(p => p.name === "compatibility.json" && p.bytes === expected.length && p.sha256 === hash(expected))
     && data.some(p => p.name === "inventory.json" && p.sha256 === inventorySha256);
 }
 
-export function candidateCheck(entry: ExtensionManifest, selected: Selection, inventorySha256: string) {
+export function candidateCheck(
+  entry: ExtensionManifest, selected: Selection, inventorySha256: string, operation: MeshOperation = "mesh.difference",
+) {
   const module = entry.artifacts.find(file => file.role === "module");
   if (module?.sha256 !== engine || module.bytes !== 303186 || entry.permissions.length !== 2) return "incompatible";
-  return candidateMetadata(entry, selected, inventorySha256) ? null : "incompatible";
+  return candidateMetadata(entry, selected, inventorySha256, operation) ? null : "incompatible";
 }
 
 export function supported({ inputs, outputs }: Recipe) {
@@ -65,14 +68,18 @@ function matches(data: unknown, job: Job): data is Record<string, unknown> {
   return record(data) && data["id"] === job.id && data["recipeSha256"] === job.recipeSha256;
 }
 
-function disconnectedReply(data: Record<string, unknown>) {
-  return fields(data, ["id", "recipeSha256", "status", "reason"]) &&
-    data["status"] === "refused" && data["reason"] === "disconnected-result";
+function meshRefusal(data: Record<string, unknown>) {
+  if (!fields(data, ["id", "recipeSha256", "status", "reason"]) || data["status"] !== "refused") return;
+  switch (data["reason"]) {
+    case "disconnected-result": case "disjoint": case "contact-only": case "empty-result":
+    case "invalid-mesh": case "unsupported": case "limit": return data["reason"];
+  }
+  return undefined;
 }
 
 function mailbox(job: Job, onStart: () => void) {
   let started = false;
-  let disconnected = false;
+  let refusal: ReturnType<typeof meshRefusal>;
   function decode(data: unknown): Execution | undefined {
     if (!matches(data, job)) return { status: "invalid" };
     if (!started && fields(data, ["id", "recipeSha256", "status"]) && data["status"] === "started") {
@@ -81,28 +88,34 @@ function mailbox(job: Job, onStart: () => void) {
       return undefined;
     }
     if (!started) return { status: "invalid" };
-    if (disconnectedReply(data)) {
-      disconnected = true;
-      return { status: "refused" };
-    }
+    refusal = meshRefusal(data);
+    if (refusal) return { status: "refused" };
     return complete(data);
   }
-  return { decode, disconnected: () => disconnected };
+  return { decode, refusal: () => refusal };
+}
+
+function workerFor(operation: MeshOperation) {
+  switch (operation) {
+    case "mesh.union": return new Worker("/union-worker.js", { type: "module" });
+    case "mesh.intersection": return new Worker("/intersection-worker.js", { type: "module" });
+    case "mesh.difference": return new Worker("/worker.js", { type: "module" });
+  }
 }
 
 async function invoke(
-  job: Job, assets: Verified, access: AbortSignal, onStart: () => void, current: Verified["current"],
+  job: Job, assets: Verified, access: AbortSignal, onStart: () => void, current: Verified["current"], operation: MeshOperation,
 ): Promise<Reply> {
   const { id, recipeSha256, recipe, sources } = job;
   const input = await sources[0]!.arrayBuffer();
   if (access.aborted || job.signal.aborted || current()) return { id, recipeSha256, ok: false, reason: "unavailable" };
   const request: Request = { id, recipeSha256, recipe, module: assets.module, input, tool: sources[1]! };
   const channel = mailbox(job, onStart);
-  const create = () => new Worker("/worker.js", { type: "module" });
+  const create = () => workerFor(operation);
   const outcome = await dispatch(request, { access, cancel: job.signal, timeoutMs: limits.timeoutMs },
     current, create, channel.decode);
   if (outcome.status !== "complete") {
-    return { id, recipeSha256, ok: false, reason: channel.disconnected() ? "disconnected-result" : "failed" };
+    return { id, recipeSha256, ok: false, reason: channel.refusal() ?? "failed" };
   }
   return { id, recipeSha256, ok: true, outputs: [{ ...recipe.outputs[0]!, data: new Blob([outcome.output]) }] };
 }
@@ -126,20 +139,20 @@ export function partMesh(outputs: readonly Evaluated[]) {
 
 export function meshClient(
   selected: Selection, assets: Verified, lifetime: AbortSignal,
-  { cancelOnStart, workingBytes = limits.maxWorkingBytes, current = assets.current }: {
-    cancelOnStart?: boolean; workingBytes?: number; current?: Verified["current"];
+  { cancelOnStart, workingBytes = limits.maxWorkingBytes, current = assets.current, operation = signature.operation as MeshOperation }: {
+    cancelOnStart?: boolean; workingBytes?: number; current?: Verified["current"]; operation?: MeshOperation;
   } = {},
 ) {
   const pins = { engine, adapter: selected.adapter, extension: selected.sha256 };
   const provider = manifoldAdapter(pins, () => { throw Error("Unexpected direct worker"); });
   const adapter: Adapter = {
-    description: { pins, operations: [signature] },
+    description: { pins, operations: [signatureFor(operation)] },
     requirements: r => supported(r) ? provider.requirements(r) : null,
     open() {
       const session = new AbortController();
       const access = AbortSignal.any([session.signal, lifetime]);
       return {
-        run: job => invoke(job, assets, access, () => { if (cancelOnStart) client.cancel(); }, current),
+        run: job => invoke(job, assets, access, () => { if (cancelOnStart) client.cancel(); }, current, operation),
         dispose: () => session.abort(),
       };
     },

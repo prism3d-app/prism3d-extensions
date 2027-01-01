@@ -5,8 +5,9 @@ import { type Source, verifier } from "../../src/activation";
 import { withCadReservation } from "../../src/cad-admission";
 import { hash } from "../../src/cad-pin";
 import { type Authority, candidateCheck, meshClient, partMesh, same, supported } from "./host";
-import { engine, operandBytes, limits, policy, type Selection, signature } from "./profile";
+import { engine, operandBytes, limits, policy, type Selection } from "./profile";
 import { envelope } from "./admission-limits";
+import type { MeshOperation } from "./operation-profile";
 
 interface Scope {
   readonly revision: string;
@@ -17,6 +18,7 @@ interface Scope {
 interface Host extends Pick<Authority, "publicKey" | "catalog" | "lifetime"> {
   readonly current: () => Scope | null;
   readonly inventorySha256: string;
+  readonly operation: MeshOperation;
 }
 
 interface Request {
@@ -53,13 +55,13 @@ function meshPorts(recipe: Recipe) {
     && recipe.inputs.every(boundedOperand);
 }
 
-function pinnedOperation(recipe: Recipe, selected: Selection) {
-  return recipe.protocol === 1 && recipe.operation === signature.operation && recipe.version === signature.version
+function pinnedOperation(recipe: Recipe, selected: Selection, operation: MeshOperation) {
+  return recipe.protocol === 1 && recipe.operation === operation && recipe.version === 1
     && recipe.pins.engine === engine && recipe.pins.adapter === selected.adapter && recipe.pins.extension === selected.sha256;
 }
 
-function recipeJson({ selected, recipe }: Request) {
-  if (!pinnedOperation(recipe, selected)) return;
+function recipeJson({ selected, recipe }: Request, operation: MeshOperation) {
+  if (!pinnedOperation(recipe, selected, operation)) return;
   if (!meshPorts(recipe) || Object.keys(recipe.parameters).length) return;
   if (!Number.isFinite(recipe.toleranceMm) || recipe.toleranceMm < 0.001) return;
   const json = JSON.stringify(recipe);
@@ -73,7 +75,9 @@ async function checkedOutput(data: Blob) {
     const mesh = decodeMesh(bytes, 0.001);
     const report = inspectMesh(mesh);
     if (report.volumeMm3 !== null && !report.defects.length) {
-      return { bytes: Array.from(bytes), volumeMm3: report.volumeMm3, components: report.components.length };
+      const axes = [0, 1, 2].map(i => mesh.points.map(point => point[i]!));
+      const bounds = [...axes.map(axis => Math.min(...axis)), ...axes.map(axis => Math.max(...axis))];
+      return { bytes: Array.from(bytes), volumeMm3: report.volumeMm3, components: report.components.length, bounds };
     }
   } catch {
     // A malformed or unsupported packed surface is not a candidate.
@@ -87,7 +91,7 @@ async function activate(host: Host, request: Request) {
   const deadline = AbortSignal.timeout(limits.timeoutMs);
   const result = await verifier(publicKey, catalog, { assetBase: "/packages/", lifetime }, entry => {
     const size = entry.artifacts.reduce((sum, file) => sum + file.bytes, 0);
-    return size > envelope.packageBytes ? "incompatible" : candidateCheck(entry, selected, inventorySha256);
+    return size > envelope.packageBytes ? "incompatible" : candidateCheck(entry, selected, inventorySha256, host.operation);
   })(selected, policy, source, AbortSignal.any([cancel, deadline]));
   return deadline.aborted ? { status: "blocked" as const, reason: "timeout" as const } : result;
 }
@@ -105,6 +109,7 @@ async function checkedWork(host: Host, request: Request, json: string) {
   if (changed) return { value: changed, check };
   const access = AbortSignal.any([host.lifetime, cancel]);
   const client = meshClient(selected, assets, access, {
+    operation: host.operation,
     cancelOnStart: request.cancelOnStart ?? false, current: () => current(host, request) ? "stale" : assets.current(),
   });
   const result = await client.evaluate(json, operands);
@@ -123,7 +128,7 @@ export async function evaluateAdmitted(host: Host, request: Request) {
   const bound = { ...request, selected: { ...request.selected } };
   const denied = current(host, bound);
   if (denied) return denied;
-  const json = recipeJson(bound);
+  const json = recipeJson(bound, host.operation);
   if (!json) return "unsupported";
   const booked = await withCadReservation(envelope.invocationBytes, async () => ({
     value: await checkedWork(host, bound, json),

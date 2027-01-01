@@ -3,12 +3,15 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { bundle, registry } from "../../__tests__/fixtures.ts";
-import { boundaryCases, cases, nativeRequests } from "../../cad/engines/manifold/cases.mjs";
+import { boundaryCases, cases, nativeRequests, prism } from "../../cad/engines/manifold/cases.mjs";
 import { checkedBytes, lockedDigest, peakMemory } from "../../cad/engines/manifold/verify.mjs";
 import { descriptor, engine, limits, policy, signature } from "./profile.ts";
 import { candidateSources, manifoldCandidate } from "./package-candidate.mjs";
 import { envelope } from "./admission-limits.ts";
 import { sharedTrial } from "./shared-run.mjs";
+import { operationTrial } from "./operation-run.mjs";
+import { compatibility } from "./operation-profile.ts";
+import { reviewedBundles } from "./bundle-pins.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const read = name => readFileSync(`cad/target/manifold/${name}`);
@@ -19,9 +22,10 @@ const adapter = hash(worker);
 const isolated = process.argv.includes("--isolated");
 const admission = process.argv.includes("--admission");
 const shared = process.argv.includes("--shared");
+const requestedOperation = process.argv.find(argument => argument.startsWith("--operation="))?.slice("--operation=".length);
 // Reviewed worker built from the packed SDK with Bun 1.4.4. Changing the
 // signing fixture alone cannot admit a different worker.
-const reviewedAdapter = "dd5c661d307391922329b3257cc1021f38a32c84939ab2c70297353904a71128";
+const reviewedAdapter = reviewedBundles["worker.js"];
 
 // Inspect only the exact digest-locked, validated binary. This is not a
 // Wasm validator for arbitrary packages. Never instantiate it on the host.
@@ -53,7 +57,7 @@ async function inspectBuild() {
   assert.deepEqual(sections, [1, 3, 4, 5, 6, 7, 9, 12, 10, 11]); // no import or start
 }
 
-function references() {
+function references(operation = "difference") {
   const batch = [...cases, ...boundaryCases];
   checkedBytes("requests.bin", nativeRequests(batch));
   const native = checkedBytes("native.results", read("native.results"));
@@ -64,13 +68,14 @@ function references() {
     offset += 4;
     const bytes = native.subarray(offset, offset + Math.max(0, length));
     offset += bytes.length;
-    if (test.operation !== "difference") continue;
-    if (test.reason) assert.equal(length, -5);
+    if (test.operation !== operation) continue;
+    const refusal = { "invalid-mesh": -1, disjoint: -2, "contact-only": -3, "empty-result": -4, "disconnected-result": -5 };
+    if (test.reason) assert.equal(length, refusal[test.reason]);
     else assert.ok(length > 0 && length === bytes.length);
     selected.push({ ...test, bytes });
   }
   assert.equal(offset, native.length);
-  assert.equal(selected.length, 5);
+  assert.ok(selected.length > 1);
   return selected;
 }
 
@@ -152,17 +157,19 @@ async function exercise(browser, target, tests) {
     rollback: result.rollback, revoked: result.revoked, retry: result.retry.sha256 };
 }
 
-function candidate(target) {
-  const compatibility = Buffer.from(descriptor(adapter, target));
+function candidate(target, { operation = "mesh.difference", workerSha256 = adapter, callerSha256 } = {}) {
+  const metadata = Buffer.from(compatibility({ adapter: workerSha256, caller: callerSha256, target }, operation));
   const build = {
-    target, engineSha256: engine, adapterSha256: adapter,
+    target, engineSha256: engine, adapterSha256: workerSha256,
+    ...(callerSha256 ? { callerSha256 } : {}),
     sdkBuild: "Bun 1.4.4",
     compilerImage: "emscripten/emsdk@sha256:ee03ae8611b1f71584b8419bb0edcecbde7c1003a6d45269049bbb51df1227bd",
     upstreamBuildArchiveSha256: lockedDigest("manifold.tar.gz"),
     compileScriptSha256: lockedDigest("compile.sh"), bridgeSha256: lockedDigest("boolean.cpp"),
-    operation: "mesh.difference", operationVersion: 1, limits,
+    operation, operationVersion: 1, limits,
   };
-  const item = manifoldCandidate({ module, compatibility, policy, build, sources: candidateSources("sources") });
+  const id = operation === "mesh.difference" ? undefined : `test.manifold-${operation.slice(5)}`;
+  const item = manifoldCandidate({ module, compatibility: metadata, policy, build, sources: candidateSources("sources"), id });
   const inventorySha256 = item.manifest.artifacts.find(p => p.name === "inventory.json").sha256;
   return { item, build, inventorySha256 };
 }
@@ -282,6 +289,28 @@ function sharedMesh(target, reference) {
       reference, inventorySha256) };
 }
 
+async function additionalOperation(browser, target, kind) {
+  assert.ok(kind === "mesh.union" || kind === "mesh.intersection", `Unreviewed operation: ${kind}`);
+  const name = kind.slice(5);
+  const file = kind === "mesh.union" ? "union-worker.js" : "intersection-worker.js";
+  const worker = readFileSync(`dist/${file}`);
+  const workerSha256 = hash(worker), callerSha256 = hash(caller);
+  // Verify the exact release-owned bundles independently of the test signer.
+  assert.deepEqual({ caller: callerSha256, worker: workerSha256 },
+    { caller: reviewedBundles["exercise.js"], worker: reviewedBundles[file] });
+  const { item, inventorySha256 } = candidate(target, { operation: kind, workerSha256, callerSha256 });
+  const difference = { ...candidate(target).item.pin, adapter, target };
+  if (isolated) assert.equal(difference.sha256, "69eb92833e10a8ed1a038c46e340a060885b5759ef4bb11d52e1fa7082ed9fc0");
+  const selection = { ...item.pin, adapter: workerSha256, caller: callerSha256, target };
+  const { publicKey, signed } = registry();
+  const withdrawal = signed([], { sequence: 2, revoked: [{ id: selection.id, version: selection.version }] });
+  const stock = prism([[-2, 3], [2, 3], [2, 5], [1, 6], [-2, 6]], -1, 1);
+  return operationTrial(browser, {
+    item, caller, worker, selection, difference, operation: kind, publicKey, inventorySha256, withdrawal, engine,
+    catalog: signed([item.manifest]), representation: signature.inputs[0],
+  }, references(name), stock);
+}
+
 await inspectBuild();
 assert.equal(adapter, reviewedAdapter);
 const tests = references();
@@ -289,7 +318,12 @@ const browser = await chromium.launch();
 try {
   const target = `${process.platform}-${process.arch}/wasm32-chromium-${browser.version()}`;
   if (isolated) assert.equal(target, "linux-arm64/wasm32-chromium-161.0.8219.4");
-  if (shared) {
+  if (requestedOperation) {
+    const report = await additionalOperation(browser, target, requestedOperation);
+    const memory = isolated ? await peakMemory(envelope.ceilingBytes) : null;
+    if (memory) assert.ok(memory.bytes > 0 && memory.bytes <= envelope.ceilingBytes);
+    console.log(JSON.stringify({ ...report, memory }));
+  } else if (shared) {
     const reference = tests[0];
     const report = await sharedTrial(browser, target, sharedMesh(target, reference), reference);
     const memory = isolated ? await peakMemory(envelope.ceilingBytes) : null;
