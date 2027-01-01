@@ -123,3 +123,33 @@ build from another tab, then recovers using an explicitly selected sibling.
 Disable this entry point to roll back; never restore older registry state.
 Real engines, different imports or larger budgets require separate review
 and per-build evidence before [application integration](https://github.com/prism3d-app/prism3d/issues/1771).
+
+## Real profile admission work
+
+The [reviewed boundary](https://github.com/prism3d-app/prism3d-architecture/blob/62ea4648e1caf81dd686de0bbca1ea6d545705c3/docs/cad-runtime-admission.md)
+starts with one Manifold difference invocation at a time per cooperating
+origin and browser storage partition. [Extensions #19](https://github.com/prism3d-app/prism3d-extensions/issues/19)
+has an internal [admission ledger](src/cad-admission.ts). No public entry
+point, production provisioning or real provider uses it yet.
+
+The ledger takes a host-derived byte reservation, covering the full job,
+from a pre-provisioned measured ceiling after resident and retained
+charges. A shared Web Lock is held while an active record is committed
+in IndexedDB, the caller runs and accounts for its work, and settlement
+commits. The callback cannot run before the first commit or return a
+result before the second. Another tab gets `busy` rather than queuing.
+Bytes that remain live, including retirement allowances, become a
+separate retained charge. Only the trusted owner should release it once
+the corresponding allocations are accounted for.
+
+An unresolved active record returns `uncertain`, even after the
+origin lock becomes available. Missing, invalid or non-durable storage
+returns `unavailable`. There is no automatic provisioning, expiry,
+reset or worker-termination refund. The browser tests provision a
+disposable ledger, abort storage writes, close the owner tab, and check
+that a separate tab still refuses. This is accounting evidence, not a
+process peak or crash-recovery guarantee. The pinned worker, live
+authority and revision checks, measured headroom and an accounted
+recovery policy for real invocations still require integration and
+qualification. The synthetic runtime above and the existing Manifold
+trial are unchanged.
