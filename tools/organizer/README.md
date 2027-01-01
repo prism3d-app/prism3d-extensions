@@ -40,8 +40,7 @@ from verified cache. Missing cache, corrupt bytes, stale revision,
 withdrawal, expiry, rollback, mismatched host build and exhausted
 retirement credits refuse. Separate controls cancel and time out while
 the worker script is held at startup, then retry from cache in a fresh
-worker. They do not claim interruption of a running Wasm instruction.
-Each exercise starts from a disposable
+worker. Each exercise starts from a disposable
 partition; the host retires all booked credits through partition
 closure instead of claiming that worker termination freed memory.
 The test ledger uses 256 MiB resident and 128 MiB per booked job under
@@ -58,6 +57,28 @@ This checks the SDK handoff, not an installed organizer geometry provider.
 
 The [shared-slot control](../manifold/README.md#one-slot-for-expansion-and-geometry)
 also races this exact organizer package against real Manifold difference.
-Faults after the organizer worker loads remain separate from the tested
-startup controls. Neither this evidence nor the SDK's TypeScript
-reference authorizes production execution, a grant, or publication.
+
+### After Wasm loads
+
+The worker reports `loaded` only after instantiating the pinned Wasm.
+The trusted host checks the job ID, request digest, deadline and current
+authority again before it sends the one `execute` acknowledgement. The
+worker returns at most one numeric result or fault. This is a private
+host/worker exchange; the guest still sees just the seven scalars and
+returns one tag. The new worker and host adapter are pinned under the
+test package's `1.1.0` version; the 164-byte guest is unchanged.
+
+The `postLoad` report holds the acknowledgement, then cancels, times out,
+removes the grant or signs a withdrawal from another tab. Even if the
+test releases the gate later, none of these jobs can send `execute`. A
+fresh cache retry for an unchanged, authorized request must get a new job
+ID with the same request digest. A tab that closes while its worker waits
+leaves an uncertain charge, and its peer still refuses after the Web Lock
+is released. This test does not refund credit, claim to interrupt a running
+Wasm instruction, or reset uncertain accounting.
+
+The direct SDK control separately executes the locked 45-byte
+[`trap.wat`](trap.wat) negative fixture. It loads and traps on the call;
+the SDK returns no recipe. The trapping module is never signed or
+admitted as an organizer build. Neither control authorizes production
+execution, a grant, or publication.

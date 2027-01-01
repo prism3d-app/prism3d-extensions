@@ -1,47 +1,9 @@
 import { discover, Generator, type Job, type Reply, type Values } from "@prism3d/cad/generator";
 import { expandOrganizer, organizerDescription, organizerJson } from "@prism3d/cad/organizer";
-import { fields, limits, type Request, type Response } from "./protocol";
+import { fields, limits } from "./protocol";
+import { executeFixture } from "./transport";
 
 const provider = organizerDescription({ engine: "a".repeat(64), adapter: "b".repeat(64), extension: "c".repeat(64) });
-
-export async function executeFixture(
-  wasm: Request["wasm"], { id, requestSha256, values, signal }: Job, check = () => {},
-): Promise<Reply> {
-  signal.throwIfAborted();
-  check();
-  // Generator.preview checked the pinned declaration and exact value set.
-  // Conversion here only packs checked numbers and 0/1 toggles for the ABI.
-  const scalars = Object.fromEntries(fields.map(field => [field, Number(values[field])])) as Request["scalars"];
-  const request: Request = { id, requestSha256, scalars, wasm };
-  const worker = new Worker("/worker.js", { type: "module" });
-  const pending = Promise.withResolvers<Response | null>();
-  const cancel = () => pending.reject(signal.reason);
-  const watch = setInterval(() => {
-    try { check(); } catch (error) { pending.reject(error); }
-  }, 25);
-  signal.addEventListener("abort", cancel, { once: true });
-  try {
-    worker.onmessage = ({ data }: MessageEvent<Response | null>) => pending.resolve(data);
-    worker.onerror = () => pending.reject(Error("Fixture worker failed"));
-    worker.onmessageerror = () => pending.reject(Error("Fixture reply was not cloned"));
-    worker.postMessage(request);
-    const reply = await pending.promise;
-    if (!reply) throw Error("Fixture expansion failed");
-    return workerReply(request, reply, check);
-  } finally {
-    clearInterval(watch);
-    worker.terminate();
-    signal.removeEventListener("abort", cancel);
-  }
-}
-
-function workerReply(request: Request, reply: Response, check: () => void) {
-  check();
-  if (reply.id !== request.id || reply.requestSha256 !== request.requestSha256) throw Error("Wrong worker identity");
-  const json = JSON.stringify(reply.result);
-  if (new TextEncoder().encode(json).length > limits.maxOutputBytes) throw Error("Worker reply exceeded limit");
-  return { id: reply.id, requestSha256: reply.requestSha256, json };
-}
 
 async function inspectDeclaration(json: string) {
   const found = await discover(json);
@@ -88,6 +50,26 @@ export async function run(bytes: number[], buildSha256: string, declarationSha25
   }
   return { declarationSha256: found.declarationSha256, dataOnly, input, changedDeclaration, missingProvider, results,
     refusedReplies: await exerciseReplyChecks(current, defaults) };
+}
+
+/** A known trap is deliberately used only at the direct SDK callback boundary. */
+export async function trapControl(bytes: number[], buildSha256: string, declarationSha256: string) {
+  const found = await inspectDeclaration(organizerJson);
+  const pin = { command: "organizer", version: 1, declarationSha256, buildSha256, packageSha256: "f".repeat(64) };
+  let loaded = 0;
+  let fault = "";
+  async function execute(job: Job) {
+    try {
+      return await executeFixture(Uint8Array.from(bytes), job, undefined, async () => { loaded++; });
+    } catch (error) {
+      fault = error instanceof Error ? error.message : "unknown";
+      throw error;
+    }
+  }
+  const client = new Generator(() => ({ pin, provider }), limits, execute);
+  const defaults = Object.fromEntries(found.declaration.parameters.map(p => [p.id, p.default]));
+  const result = await client.preview(organizerJson, defaults);
+  return { result, loaded, fault };
 }
 
 // Inject each bad reply at the packed SDK's callback boundary, not into the

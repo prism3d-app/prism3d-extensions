@@ -5,14 +5,15 @@ import { registry } from "../../__tests__/fixtures.ts";
 import { manifest as validManifest } from "../../src/manifest.ts";
 import { buildSha256, compatibility, declarationSha256, envelope, policy } from "./protocol.ts";
 import { replayAfterWithdrawal } from "./replay-run.mjs";
+import { postLoadControls } from "./post-load-run.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const defaults = { columns: 3, rows: 2, heightUnits: 4, wallMm: 3, dividers: false, lip: false, magnets: false };
 const { protocol, ...profile } = policy;
 const version = { min: protocol, max: protocol };
 const reviewed = {
-  adapter: "087a29f7a4e4ce18ad662dd8ee07608427272d2b866b61376b1bae5a18257004",
-  worker: "c936f44d5caa2eee2fb20f82dcb179f33ab88be367bbd70d65f97e8084ec2b45",
+  adapter: "80769bc72412daba06d49105a9eca8b9f4148d0348264a05776167d6dbb2f6b7",
+  worker: "e47fa649d3740a681e104fd8baf8c2a2f4328bf81c6f49b19e8f187e25e26de1",
 };
 
 function signedPackage(wasm, declaration, build) {
@@ -25,7 +26,7 @@ function signedPackage(wasm, declaration, build) {
     ["source", "expand.wat.txt", readFileSync("tools/organizer/expand.wat")],
   ];
   const manifest = {
-    ...profile, id: "test.organizer-expansion", publisher: "prism3d", version: "1.0.0", host: version, protocol: version,
+    ...profile, id: "test.organizer-expansion", publisher: "prism3d", version: "1.1.0", host: version, protocol: version,
     artifacts: files.map(([role, name, bytes]) => ({ role, name, bytes: bytes.length, sha256: hash(bytes) })),
   };
   assert.ok(validManifest(manifest));
@@ -214,6 +215,8 @@ export async function signedTrial(browser, target) {
   const delivery = await deliveryControls(browser, bundles, item, args, expiredCatalog);
   const cancellation = await interrupted(browser, bundles, item, args);
   const savedReplay = await savedControl(browser, bundles, item, args);
+  const postLoad = await postLoadControls(
+    () => pages(browser, { ...bundles, "replay-case": readFileSync("dist/replay-case.js") }, item), args);
   const host = await pages(browser, bundles, item);
   try {
     const denied = await metadataRefusals(host.left, args);
@@ -231,7 +234,7 @@ export async function signedTrial(browser, target) {
     assert.deepEqual(host.workers, Array(3).fill(`${host.origin}/worker.js`));
     const timingsMs = { initial: initial.elapsedMs, retry: retry.elapsedMs, busy: busy.elapsedMs };
     return { kind: "admitted-organizer-trial", target, buildSha256, declarationSha256, loaded, pin: item.pin,
-      packageBytes: item.bytes.length, envelope, timingsMs, denied, missing, busy, ...later, delivery, cancellation, savedReplay,
+      packageBytes: item.bytes.length, envelope, timingsMs, denied, missing, busy, ...later, delivery, cancellation, savedReplay, postLoad,
       workerStarts: host.workers.length };
   } finally {
     await host.context.close();
