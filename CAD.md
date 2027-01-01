@@ -153,3 +153,11 @@ authority and revision checks, measured headroom and an accounted
 recovery policy for real invocations still require integration and
 qualification. The synthetic runtime above and the existing Manifold
 trial are unchanged.
+
+## Organizer ABI evidence
+
+The [organizer fixture](tools/organizer/README.md) exercises the
+[reviewed scalar/tag design](https://github.com/prism3d-app/prism3d-architecture/pull/34)
+against a packed SDK in Chromium. It is a direct test harness, not a
+signed package, qualified executor or host entry point. The data-only
+reader still refuses executor declarations.

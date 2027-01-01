@@ -12,6 +12,7 @@
     "test": "bun test",
     "test:browser": "playwright test --config browser/playwright.config.ts",
     "test:manifold": "sh tools/manifold/check.sh",
+    "test:organizer": "sh tools/organizer/check.sh",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -21,6 +22,7 @@
     "@playwright/test": "1.66.1",
     "@types/bun": "1.5.0",
     "typescript": "7.1.2",
-    "vite": "8.4.5"
+    "vite": "8.4.5",
+    "wabt": "1.0.39"
   }
 }
