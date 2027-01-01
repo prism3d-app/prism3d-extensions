@@ -122,7 +122,7 @@ try {
   console.log(JSON.stringify({ kind: "organizer-abi-fixture", target, buildSha256,
     declarationSha256: result.declarationSha256, wasmBytes: wasm.length, previews: result.results.length,
     refusals: Object.keys(result.refusedReplies).length }));
-  const admitted = await signedTrial(browser, wasm, target);
+  const admitted = await signedTrial(browser, target);
   console.log(JSON.stringify({ ...admitted, memory: measuredPeak() }));
 } finally {
   await browser.close();

@@ -48,7 +48,16 @@ The test ledger uses 256 MiB resident and 128 MiB per booked job under
 1 GiB. Those are credits, not estimates of JavaScript heap or Wasm size.
 The measured peak covers the whole container and both controls.
 
-#24 still needs contention against a real geometry job, fault controls
-after the worker has loaded, and independent saved-recipe replay.
-Neither this evidence nor the SDK's TypeScript reference
-authorizes production execution, assignment of a grant, or publication.
+The saved-recipe control withdraws the signed organizer build and
+requires further expansion to refuse. It then reopens the saved
+ordinary `bin` recipe with the packed SDK geometry fixture. No grant
+or the organizer pin alone both refuse before geometry evaluation.
+An independent geometry fixture grant produces one closed
+125.5 × 83.5 × 28 mm bin with no expansion request or new worker.
+This checks the SDK handoff, not an installed organizer geometry provider.
+
+The [shared-slot control](../manifold/README.md#one-slot-for-expansion-and-geometry)
+also races this exact organizer package against real Manifold difference.
+Faults after the organizer worker loads remain separate from the tested
+startup controls. Neither this evidence nor the SDK's TypeScript
+reference authorizes production execution, a grant, or publication.

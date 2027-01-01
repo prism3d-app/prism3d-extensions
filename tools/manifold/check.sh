@@ -5,10 +5,12 @@ mkdir -p .delta
 work=$(mktemp -d "$PWD/.delta/manifold.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/cad" "$work/tools" "$work/__tests__" "$work/node_modules/@prism3d/cad"
+mkdir "$work/organizer"
+sh tools/organizer/check.sh --stage "$work/organizer"
 cp -R src tsconfig.json "$work"
-cp -R tools/manifold "$work/tools"
+cp -R tools/manifold tools/organizer "$work/tools"
 cp __tests__/fixtures.ts "$work/__tests__/"
-cp package.json "$work/"
+cp package.json LICENSE "$work/"
 cd "$work"
 curl -fsSL --retry 3 --proto '=https' \
     https://codeload.github.com/prism3d-app/prism3d-cad/tar.gz/05b1bb4fb9885505204ba4bbecf895148711ab5b \
@@ -38,6 +40,7 @@ if [ "${1:-}" = --local ]; then
     cp "$2/boolean.wasm" "$2/native.results" cad/target/manifold/
     node tools/manifold/run.mjs
     node tools/manifold/run.mjs --admission
+    node tools/manifold/run.mjs --shared
     exit
 fi
 
@@ -59,3 +62,4 @@ offline() {
 }
 offline
 offline --admission
+offline --shared
