@@ -15,34 +15,50 @@ async function observeCalls(page) {
   });
 }
 
-async function holdLoaded(page, args, name) {
-  const entered = Promise.withResolvers(), release = Promise.withResolvers(), drained = Promise.withResolvers();
-  const hold = `hold_${name}`, done = `done_${name}`;
-  await page.exposeFunction(hold, value => { entered.resolve(value); return release.promise; });
-  await page.exposeFunction(done, () => drained.resolve());
-  const pending = page.evaluate(async ({ args, hold, done }) => (await import("/signed-case.js")).signedCase({
+async function loadedPage(page) {
+  let active;
+  await page.exposeFunction("holdLoadedOrganizer", identity => {
+    assert.ok(active, "Unexpected loaded worker");
+    active.entered.resolve(identity);
+    return active.release.promise;
+  });
+  await page.exposeFunction("organizerGateDrained", () => {
+    assert.ok(active, "Unexpected gate release");
+    active.drained.resolve();
+  });
+  return { page, prepare() {
+    assert.equal(active, undefined, "Only one loaded organizer gate may be active in this tab");
+    active = { entered: Promise.withResolvers(), release: Promise.withResolvers(), drained: Promise.withResolvers() };
+    return { ...active, reset: () => { active = undefined; } };
+  } };
+}
+
+async function holdLoaded({ page, prepare }, args, name) {
+  const { entered, release, drained, reset } = prepare();
+  const pending = page.evaluate(async args => (await import("/signed-case.js")).signedCase({
     ...args,
     exposeCancel: stop => { window.stopLoaded = stop; },
     exposeGrantLoss: lose => { window.loseLoaded = lose; },
     async afterLoaded(identity) {
-      await window[hold](identity);
+      await window.holdLoadedOrganizer(identity);
       // Observe the next task, after the released host continuation has run.
-      setTimeout(() => { void window[done](); }, 0);
+      setTimeout(() => { void window.organizerGateDrained(); }, 0);
     },
-  }), { args, hold, done });
+  }), args);
   try {
     const identity = await Promise.race([entered.promise, pending.then(() => { throw Error(`Expected loaded ${name} job`); })]);
     assert.match(identity.id, /^[a-f0-9-]{36}$/);
     assert.match(identity.requestSha256, /^[a-f0-9]{64}$/);
-    return { pending, identity, release: release.resolve, drained: drained.promise };
+    return { pending, identity, release: release.resolve, drained: drained.promise, reset };
   } catch (error) {
     release.resolve();
+    reset();
     throw error;
   }
 }
 
-async function interrupt(page, args, name, reason, action = async () => {}) {
-  const job = await holdLoaded(page, args, name);
+async function interrupt(control, args, name, reason, action = async () => {}) {
+  const job = await holdLoaded(control, args, name);
   try {
     await action();
     const result = await job.pending;
@@ -50,7 +66,7 @@ async function interrupt(page, args, name, reason, action = async () => {}) {
     return { ...result, identity: job.identity };
   } finally {
     job.release();
-    await job.drained;
+    try { await job.drained; } finally { job.reset(); }
   }
 }
 
@@ -58,10 +74,11 @@ async function liveFaults(open, args) {
   const host = await open();
   try {
     await observeCalls(host.left);
-    const cancelled = await interrupt(host.left, { ...args, source: "release" }, "cancelled", "cancelled",
+    const control = await loadedPage(host.left);
+    const cancelled = await interrupt(control, { ...args, source: "release" }, "cancelled", "cancelled",
       () => host.left.evaluate(() => window.stopLoaded()));
-    const timedOut = await interrupt(host.left, args, "timeout", "timeout");
-    const lostGrant = await interrupt(host.left, args, "grant", "permission",
+    const timedOut = await interrupt(control, args, "timeout", "timeout");
+    const lostGrant = await interrupt(control, args, "grant", "permission",
       () => host.left.evaluate(() => window.loseLoaded()));
     assert.equal(await host.left.evaluate(() => window.organizerCalls), 0, "Released stale loaded gate executed");
 
@@ -83,7 +100,8 @@ async function revokedWhileLoaded(open, args) {
   const host = await open();
   try {
     await observeCalls(host.left);
-    const revoked = await interrupt(host.left, { ...args, source: "release" }, "withdrawn", "stale", async () => {
+    const control = await loadedPage(host.left);
+    const revoked = await interrupt(control, { ...args, source: "release" }, "withdrawn", "stale", async () => {
       const updated = await host.right.evaluate(async ({ publicKey, withdrawal }) =>
         (await import("/replay-case.js")).withdrawExpansion(publicKey, withdrawal),
       { publicKey: args.publicKey, withdrawal: args.withdrawal });
@@ -102,11 +120,13 @@ async function revokedWhileLoaded(open, args) {
 async function ownerLostWhileLoaded(open, args) {
   const host = await open();
   try {
-    const job = await holdLoaded(host.left, { ...args, source: "release" }, "owner");
+    const control = await loadedPage(host.left);
+    const job = await holdLoaded(control, { ...args, source: "release" }, "owner");
     const closed = job.pending.catch(error => String(error));
     await host.left.close();
     assert.match(await closed, /closed/);
     job.release();
+    job.reset();
     await host.right.evaluate(async () => (await import("/signed-case.js")).waitForOwnerRelease());
     const retry = await ordinary(host.right, args);
     assert.deepEqual(retry.result, refused("uncertain"));
