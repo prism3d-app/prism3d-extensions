@@ -11,6 +11,7 @@ import { envelope } from "./admission-limits.ts";
 import { sharedTrial } from "./shared-run.mjs";
 import { operationTrial } from "./operation-run.mjs";
 import { compatibility } from "./operation-profile.ts";
+import { reviewedBundles } from "./bundle-pins.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const read = name => readFileSync(`cad/target/manifold/${name}`);
@@ -24,7 +25,7 @@ const shared = process.argv.includes("--shared");
 const requestedOperation = process.argv.find(argument => argument.startsWith("--operation="))?.slice("--operation=".length);
 // Reviewed worker built from the packed SDK with Bun 1.4.4. Changing the
 // signing fixture alone cannot admit a different worker.
-const reviewedAdapter = "dd5c661d307391922329b3257cc1021f38a32c84939ab2c70297353904a71128";
+const reviewedAdapter = reviewedBundles["worker.js"];
 
 // Inspect only the exact digest-locked, validated binary. This is not a
 // Wasm validator for arbitrary packages. Never instantiate it on the host.
@@ -291,15 +292,12 @@ function sharedMesh(target, reference) {
 async function additionalOperation(browser, target, kind) {
   assert.ok(kind === "mesh.union" || kind === "mesh.intersection", `Unreviewed operation: ${kind}`);
   const name = kind.slice(5);
-  const worker = readFileSync(`dist/${name}-worker.js`);
+  const file = kind === "mesh.union" ? "union-worker.js" : "intersection-worker.js";
+  const worker = readFileSync(`dist/${file}`);
   const workerSha256 = hash(worker), callerSha256 = hash(caller);
   // Verify the exact release-owned bundles independently of the test signer.
-  const reviewed = {
-    caller: "965c6ebdf45ccf35c6c3ded9466833b955a64bb5c103f5ddf4424038c5b6c585",
-    union: "b71eaefe8a36380f771d3786f4f326bc40befb9d26e8517a8267c574f81cc04e",
-    intersection: "5bdfe2963a62cd0872da909a2606f92877cb1878ffa32e47f67f99f422103d05",
-  };
-  assert.deepEqual({ caller: callerSha256, worker: workerSha256 }, { caller: reviewed.caller, worker: reviewed[name] });
+  assert.deepEqual({ caller: callerSha256, worker: workerSha256 },
+    { caller: reviewedBundles["exercise.js"], worker: reviewedBundles[file] });
   const { item, inventorySha256 } = candidate(target, { operation: kind, workerSha256, callerSha256 });
   const difference = { ...candidate(target).item.pin, adapter, target };
   if (isolated) assert.equal(difference.sha256, "69eb92833e10a8ed1a038c46e340a060885b5759ef4bb11d52e1fa7082ed9fc0");

@@ -5,8 +5,6 @@ mkdir -p .delta
 work=$(mktemp -d "$PWD/.delta/manifold.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/cad" "$work/tools" "$work/__tests__" "$work/node_modules/@prism3d/cad"
-mkdir "$work/organizer"
-sh tools/organizer/check.sh --stage "$work/organizer"
 cp -R src tsconfig.json "$work"
 cp -R tools/manifold tools/organizer "$work/tools"
 cp __tests__/fixtures.ts "$work/__tests__/"
@@ -22,6 +20,16 @@ tar -xzf sdk.tgz --strip-components=1 -C node_modules/@prism3d/cad
 "$root/node_modules/.bin/tsc" --noEmit -p tools/manifold
 bun build tools/manifold/exercise.ts tools/manifold/worker.ts --target=browser --outdir=dist
 bun build tools/manifold/union-worker.ts tools/manifold/intersection-worker.ts --target=browser --outdir=dist
+node --input-type=module -e '
+    import { checkBundles } from "./tools/manifold/bundle-pins.mjs";
+    checkBundles("dist");
+'
+if [ "${1:-}" = --bundle-check ]; then
+    exit
+fi
+
+mkdir "$work/organizer"
+(cd "$root" && sh tools/organizer/check.sh --stage "$work/organizer")
 mkdir sources
 node --input-type=module -e '
     import { sourceArchives } from "./tools/manifold/package-candidate.mjs";

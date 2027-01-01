@@ -189,3 +189,9 @@ input digests, package identity, refusals and whole-container peak.
 Local replay has no process-cap evidence. Clipper2, arbitrary local
 placement, production admission and enablement are not part of these
 profiles.
+
+Run `bun run test:manifold --bundle-check` to verify all pinned host
+and worker bundles without Docker or native fixtures. It uses the exact
+same repository-local staging layout as the isolated run; Bun includes
+relative dependency paths in emitted comments, so building through a
+different directory or symlink layout can change the caller digest.
