@@ -119,8 +119,8 @@ async function trialPage(browser, target, item) {
   const authorized = { ...item.pin, adapter, target };
   const catalog = signed([item.manifest]);
   const withdrawal = signed([], { sequence: 2, revoked: [{ id, version }] });
-  const page = await browser.newPage({ offline: true });
-  const context = page.context();
+  const context = await browser.newContext({ offline: true });
+  const page = await context.newPage();
   const origin = "https://trial.invalid";
   const requests = [];
   await context.route(`${origin}/`, route => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
@@ -145,7 +145,7 @@ async function exercise(browser, target, tests) {
     { publicKey, catalog, selection, qualified, authorized, withdrawal, cases: inputs });
   assert.equal(requests.length, 1);
   const cuts = verify(result, tests);
-  await page.close();
+  await page.context().close();
   return { selection, cuts, denied: result.denied, lost: result.lost, stale: result.stale,
     rollback: result.rollback, revoked: result.revoked, retry: result.retry.sha256 };
 }
@@ -180,7 +180,7 @@ async function verifyPackage(browser, target) {
     rollback: "stale", revoked: "revoked", expired: "expired" });
   assert.equal(workers, 0, "Package verification started a worker");
   assert.equal(requests.length, 1);
-  await page.close();
+  await page.context().close();
   return { kind: "manifold-package-candidate", manifest: item.manifest, pin: item.pin, build, packageSha256: hash(item.bytes),
     packageBytes: item.bytes.length, cleanBuilds: isolated ? 2 : 0, elapsedMs, report };
 }
@@ -268,7 +268,7 @@ async function fences(browser, target, material, reference) {
   refuseAdmission(withdrawn, "stale", 0);
   assert.equal(requests.length, 1);
   assert.equal(workers, 1);
-  await page.close();
+  await page.context().close();
   return { grant, qualification, operation, stale, withdrawn, workers };
 }
 
