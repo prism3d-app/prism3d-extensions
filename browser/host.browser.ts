@@ -1,5 +1,5 @@
 import { readdir } from "node:fs/promises";
-import { type BrowserContext, expect, test } from "@playwright/test";
+import { type BrowserContext, type Page, expect, test } from "@playwright/test";
 import { build, preview, type PreviewServer } from "vite";
 import type { bundledExtensions, SignedCatalog } from "@prism3d/extensions";
 import type { CadPin, isolatedCad } from "@prism3d/extensions/cad";
@@ -8,6 +8,7 @@ import { bundle, palette, registry } from "../__tests__/fixtures";
 import { cadBundle, cadLimits, cadModule } from "../__tests__/cad-fixture";
 import { serial } from "../__tests__/modules";
 import { code, limits, synthetic, wasm } from "../__tests__/slice-fixture";
+import type * as CadAdmission from "../src/cad-admission";
 
 declare global {
   interface Window {
@@ -17,6 +18,9 @@ declare global {
     isolatedSlicer: typeof isolatedSlicer;
     refreshCatalog: typeof refreshCatalog;
     started: () => Promise<void>;
+    cadAdmission: typeof CadAdmission;
+    admitted: () => Promise<void>;
+    finishAdmission?: () => void;
   }
 }
 
@@ -36,6 +40,149 @@ function address() {
   if (!address || typeof address === "string") throw new Error("No test server port");
   return `http://127.0.0.1:${address.port}/`;
 }
+
+async function provisionTestLedger(page: Page, version = 1) {
+  await page.evaluate(version => new Promise<void>((resolve, reject) => {
+    const { name, store, key } = window.cadAdmission.cadAdmissionStorage;
+    const open = indexedDB.open(name, 1);
+    open.onupgradeneeded = () => {
+      open.result.createObjectStore(store).add({
+        version, ceilingBytes: 100, residentBytes: 20, active: null, retained: [],
+      }, key);
+    };
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      open.result.close();
+      resolve();
+    };
+  }), version);
+}
+
+async function tryReservation(page: Page, bytes: number) {
+  return page.evaluate(async bytes => {
+    let reads = 0;
+    const result = await window.cadAdmission.withCadReservation(bytes, async () => {
+      reads++;
+      return { value: "input read", retainedBytes: 0 };
+    });
+    if (reads !== (result.status === "settled" ? 1 : 0)) throw Error("Unexpected source read");
+    return result;
+  }, bytes);
+}
+
+async function holdReservation(page: Page, retainedBytes: number) {
+  // Signal only from inside the work callback, after the active record commits.
+  const started = Promise.withResolvers<void>();
+  await page.exposeFunction("admitted", started.resolve);
+  const done = page.evaluate(retained => window.cadAdmission.withCadReservation(75, async () => {
+    const gate = Promise.withResolvers<void>();
+    window.finishAdmission = gate.resolve;
+    await window.admitted();
+    await gate.promise;
+    return { value: "accounted", retainedBytes: retained };
+  }), retainedBytes);
+  // Observe a closed page or early refusal instead of waiting for a signal that won't arrive.
+  await Promise.race([started.promise, done.then(() => { throw Error("Reservation did not start"); })]);
+  return { done };
+}
+
+test("CAD reservation denies another tab and accounts for retained bytes after settlement", async ({ page, context }) => {
+  const other = await context.newPage();
+  await Promise.all([page.goto(address()), other.goto(address())]);
+  await provisionTestLedger(page);
+  expect(await tryReservation(other, 75)).toMatchObject({ status: "settled" });
+  const { done } = await holdReservation(page, 10);
+  expect(await tryReservation(other, 75)).toEqual({ status: "busy" });
+  await page.evaluate(() => window.finishAdmission?.());
+  const result = await done;
+  expect(result).toMatchObject({ status: "settled", value: "accounted" });
+  if (result.status !== "settled" || !result.retained) throw Error("Missing retained charge");
+  const id = result.retained;
+  await other.reload();
+  expect(await tryReservation(other, 75)).toEqual({ status: "limit" });
+  expect(await page.evaluate(id => window.cadAdmission.releaseCadRetention(id), id)).toEqual({ status: "released" });
+  expect(await page.evaluate(id => window.cadAdmission.releaseCadRetention(id), id)).toEqual({ status: "unknown" });
+  expect(await tryReservation(other, 75)).toMatchObject({ status: "settled" });
+});
+
+test("closing the owning tab releases its lock, not its recorded CAD charge", async ({ page, context }) => {
+  const other = await context.newPage();
+  await Promise.all([page.goto(address()), other.goto(address())]);
+  await provisionTestLedger(page);
+  const { done } = await holdReservation(page, 0);
+  const closed = done.catch(error => String(error));
+  await page.close();
+  expect(await closed).toContain("closed");
+  await expect.poll(() => tryReservation(other, 1)).toEqual({ status: "uncertain" });
+  await other.reload();
+  expect(await tryReservation(other, 1)).toEqual({ status: "uncertain" });
+});
+
+test("CAD work never starts on missing or uncommitted storage", async ({ page }) => {
+  await page.goto(address());
+  expect(await tryReservation(page, 1)).toEqual({ status: "unavailable" });
+  await provisionTestLedger(page);
+  const failed = await page.evaluate(async () => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+      this.transaction.abort();
+      return request;
+    };
+    try {
+      let started = false;
+      const result = await window.cadAdmission.withCadReservation(1, async () => {
+        started = true;
+        return { value: "unexpected", retainedBytes: 0 };
+      });
+      return { result, started };
+    } finally {
+      IDBObjectStore.prototype.put = put;
+    }
+  });
+  expect(failed).toEqual({ result: { status: "unavailable" }, started: false });
+  expect(await tryReservation(page, 1)).toMatchObject({ status: "settled" });
+});
+
+test("a failed settlement preserves the active CAD charge and withholds the result", async ({ page }) => {
+  await page.goto(address());
+  await provisionTestLedger(page);
+  const failed = await page.evaluate(async () => {
+    const put = IDBObjectStore.prototype.put;
+    try {
+      return await window.cadAdmission.withCadReservation(70, async () => {
+        IDBObjectStore.prototype.put = function (...args) {
+          const request = put.apply(this, args);
+          this.transaction.abort();
+          return request;
+        };
+        return { value: "must not escape", retainedBytes: 0 };
+      });
+    } finally {
+      IDBObjectStore.prototype.put = put;
+    }
+  });
+  expect(failed).toEqual({ status: "unavailable" });
+  expect(await tryReservation(page, 1)).toEqual({ status: "uncertain" });
+});
+
+test("an unknown ledger format is not reset by CAD admission", async ({ page }) => {
+  await page.goto(address());
+  await provisionTestLedger(page, 2);
+  expect(await tryReservation(page, 1)).toEqual({ status: "unavailable" });
+  await page.reload();
+  expect(await tryReservation(page, 1)).toEqual({ status: "unavailable" });
+});
+
+test("a thrown cleanup leaves CAD admission blocked rather than refunding the job", async ({ page }) => {
+  await page.goto(address());
+  await provisionTestLedger(page);
+  const failed = await page.evaluate(() => window.cadAdmission.withCadReservation(1, async () => {
+    throw Error("No accounting after cleanup failure");
+  }));
+  expect(failed).toEqual({ status: "uncertain" });
+  expect(await tryReservation(page, 1)).toEqual({ status: "uncertain" });
+});
 
 test("a bundled consumer runs a verified module, reopens from cache and respects withdrawal", async ({ page }) => {
   const { publicKey, signed } = registry();
